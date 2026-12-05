@@ -135,6 +135,24 @@ def test_nerel_validation_split_reads_dev_directory(tmp_path):
     assert span_texts(exs[0]) == [("Ерлан Мирзаев", "PERSON")]
 
 
+def test_crossing_span_does_not_suppress_in_sentence_span(tmp_path):
+    # ORG "открыл счёт. Ерлан Мирзаев" crosses the sentence boundary and is longer
+    # than PERSON "Ерлан Мирзаев", which lies wholly inside the second sentence.
+    # The crossing span must be dropped before flattening, so PERSON survives.
+    (tmp_path / "train").mkdir()
+    text = "Банк открыл счёт. Ерлан Мирзаев подписал договор."
+    org = (text.index("открыл"), text.index("Мирзаев") + len("Мирзаев"))
+    per = (text.index("Ерлан"), text.index("Мирзаев") + len("Мирзаев"))
+    (tmp_path / "train" / "doc3.txt").write_bytes(text.encode("utf-8"))
+    ann = (
+        f"T1\tORGANIZATION {org[0]} {org[1]}\tоткрыл счёт. Ерлан Мирзаев\n"
+        f"T2\tPERSON {per[0]} {per[1]}\tЕрлан Мирзаев\n"
+    )
+    (tmp_path / "train" / "doc3.ann").write_bytes(ann.encode("utf-8"))
+    _, second = list(load_nerel(tmp_path, "train"))
+    assert span_texts(second) == [("Ерлан Мирзаев", "PERSON")]
+
+
 def test_nerel_misaligned_sentence_is_skipped_and_counted(tmp_path):
     # The DATE span [1, 3) cuts through the token "Первый", so the first
     # sentence cannot be aligned and is skipped; the second sentence is kept.

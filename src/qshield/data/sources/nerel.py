@@ -77,16 +77,17 @@ def load_nerel(
     for doc in sorted(base.glob("*.txt")):
         with doc.open("r", encoding="utf-8", newline="") as f:
             text = f.read()
-        spans = _flatten(_parse_ann(doc.with_suffix(".ann")))
+        spans = _parse_ann(doc.with_suffix(".ann"))
         for index, (start, end) in enumerate(_sentence_bounds(text)):
             sent_text = text[start:end]
-            # Spans that cross a sentence boundary are dropped.
+            # Spans crossing a sentence boundary are dropped before flattening, so a
+            # crossing span cannot suppress a valid in-sentence span.
             sent_spans = [
                 Span(sp.start - start, sp.end - start, sp.label)
                 for sp in spans
                 if sp.start >= start and sp.end <= end
             ]
-            sent_spans = drop_bare_years(sent_text, sent_spans)
+            sent_spans = _flatten(drop_bare_years(sent_text, sent_spans))
             try:
                 ex = make_example(
                     sent_text,
