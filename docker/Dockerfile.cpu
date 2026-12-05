@@ -1,0 +1,18 @@
+# CPU image for SageMaker Processing jobs. SageMaker supplies the container entrypoint, so none is set here.
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /bin/uv
+
+WORKDIR /app
+
+# Dependencies first, so the layer is reused while only code changes.
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY src ./src
+COPY resources ./resources
+COPY configs ./configs
+COPY tests/fixtures/raw ./tests/fixtures/raw
+RUN uv sync --frozen --no-dev
+
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8

@@ -35,3 +35,4 @@ packages = ["src/qshield"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["docker: builds and runs the CPU container image; skipped unless --run-docker"]

@@ -6,12 +6,15 @@ from __future__ import annotations
 import dataclasses
 import os
 import random
+import subprocess
 from pathlib import Path
 from typing import NoReturn
 
 import typer
 from botocore.exceptions import BotoCoreError, ClientError
 
+from qshield.aws import image as image_mod
+from qshield.aws.image import KINDS, DirtyTreeError
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
@@ -37,6 +40,8 @@ dataset_app = typer.Typer(help="Immutable dataset versions in S3.", no_args_is_h
 app.add_typer(dataset_app, name="dataset")
 raw_app = typer.Typer(help="Raw-data sync with S3.", no_args_is_help=True)
 app.add_typer(raw_app, name="raw")
+image_app = typer.Typer(help="CPU container image for SageMaker jobs.", no_args_is_help=True)
+app.add_typer(image_app, name="image")
 
 # Failures that are reported as one ``error:`` line with exit code 1, never as a traceback.
 _CLI_ERRORS = (
@@ -130,6 +135,59 @@ def sync_outputs_cmd(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"wrote {local_path} for stack {settings.stack_name}")
+
+
+def _check_image_kind(kind: str) -> None:
+    if kind not in KINDS:
+        typer.echo(
+            f"error: unknown image kind {kind!r}; choose from {', '.join(KINDS)}",
+            err=True,
+        )
+        raise typer.Exit(2)
+
+
+@image_app.command("build")
+def image_build(
+    kind: str,
+    allow_dirty: bool = typer.Option(
+        False,
+        "--allow-dirty",
+        help="Tag a tree with uncommitted changes as <sha>-dirty.",
+    ),
+) -> None:
+    """Build the KIND image (cpu) locally for linux/amd64."""
+    _check_image_kind(kind)
+    try:
+        ref = image_mod.build_image(kind, image_mod.image_tag(allow_dirty))
+    except (DirtyTreeError, subprocess.CalledProcessError, OSError) as exc:
+        _fail(exc)
+    typer.echo(f"built {ref}")
+
+
+@image_app.command("push")
+def image_push(
+    kind: str,
+    allow_dirty: bool = typer.Option(
+        False,
+        "--allow-dirty",
+        help="Push a tree with uncommitted changes as <sha>-dirty.",
+    ),
+) -> None:
+    """Push the locally built KIND image (cpu) to its ECR repository. Run build first."""
+    _check_image_kind(kind)
+    try:
+        tag = image_mod.image_tag(allow_dirty)
+        uri = image_mod.push_image(kind, tag, AwsSettings.load())
+    except (
+        DirtyTreeError,
+        SettingsError,
+        ClientError,
+        BotoCoreError,
+        subprocess.CalledProcessError,
+        OSError,
+    ) as exc:
+        _fail(exc)
+    typer.echo(f"pushed {uri}")
 
 
 def _fail(exc: Exception) -> NoReturn:
