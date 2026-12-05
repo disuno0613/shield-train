@@ -15,7 +15,16 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from qshield.aws import image as image_mod
 from qshield.aws.image import KINDS, DirtyTreeError
-from qshield.aws.jobs import JobSpec, JobSpecError, LaunchError, PreflightError, describe_job, launch, preflight
+from qshield.aws.jobs import (
+    JobSpec,
+    JobSpecError,
+    LaunchError,
+    PreflightError,
+    TokenInSpecError,
+    describe_job,
+    launch,
+    preflight,
+)
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
@@ -58,6 +67,7 @@ _CLI_ERRORS = (
     JobSpecError,
     LaunchError,
     PreflightError,
+    TokenInSpecError,
 )
 
 

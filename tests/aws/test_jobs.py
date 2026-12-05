@@ -5,6 +5,7 @@ Nothing here reaches real AWS: SageMaker, service-quotas and ECR are stubbed wit
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ from qshield.aws.jobs import (
     JobState,
     LaunchError,
     PreflightError,
+    TokenInSpecError,
     build_request,
     describe_job,
     job_name,
@@ -205,11 +207,13 @@ def describe_processing(name: str, status: str, reason: str | None = None) -> di
 
 
 def test_placeholders_processing():
-    spec = make_spec(command=["x", "{input:raw}", "{output:dataset}"])
+    spec = make_spec(command=["x", "{input:raw}", "--version", "v1", "{output:dataset}"])
 
     assert resolve_command(spec, make_settings()) == [
         "x",
         "/opt/ml/processing/input/raw",
+        "--version",
+        "v1",
         "/opt/ml/processing/output/dataset",
     ]
 
@@ -257,7 +261,7 @@ def test_placeholders_training_paths(s):
 
 def test_input_alias_resolution(s):
     spec = make_spec(
-        command=["x", "{input:raw}", "{input:cache}", "{input:pass}"],
+        command=["x", "--version", "v1", "{output:dataset}", "{input:raw}", "{input:cache}", "{input:pass}"],
         inputs={"raw": "raw", "cache": "cache", "pass": "s3://other-bucket/x/"},
     )
 
@@ -463,8 +467,9 @@ def test_preflight_dataset_output_needs_version(s):
     sm, _ = make_sm()
     quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
     ecr, _ = make_ecr(present=True)
+    spec = dataclasses.replace(make_spec(), dataset_version=None)  # bypasses load-time validation on purpose
 
-    problems = preflight(make_spec(dataset_version=None), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
+    problems = preflight(spec, s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
 
     assert len(problems) == 1
     assert "dataset_version" in problems[0]
@@ -700,7 +705,7 @@ def test_load_valid_yaml(tmp_path):
         "image": "cpu",
         "instance_type": INSTANCE,
         "max_runtime_s": 7200,
-        "command": ["build-dataset", "{input:raw}"],
+        "command": ["build-dataset", "--version", "v1", "{input:raw}", "{output:dataset}"],
         "inputs": {"raw": "raw"},
         "outputs": {"dataset": "dataset"},
         "dataset_version": "v1",
@@ -741,7 +746,7 @@ def test_load_rejects_invalid_specs(tmp_path, overrides, message):
         "image": "cpu",
         "instance_type": INSTANCE,
         "max_runtime_s": 7200,
-        "command": ["build-dataset", "{input:raw}"],
+        "command": ["build-dataset", "--version", "v1", "{input:raw}", "{output:dataset}"],
         "inputs": {"raw": "raw"},
         "outputs": {"dataset": "dataset"},
         "dataset_version": "v1",
@@ -777,3 +782,144 @@ def test_cli_launch_bad_spec_prints_one_error_line(tmp_path):
     lines = [line for line in result.output.splitlines() if line.strip()]
     assert len(lines) == 1
     assert lines[0].startswith("error:")
+
+
+# Credentials must never reach a job request (review I1)
+
+
+def test_build_request_refuses_token_in_command(s):
+    token = "hf_" + "b" * 12
+    spec = make_spec(command=[*BUILD_COMMAND, token])
+
+    with pytest.raises(TokenInSpecError) as excinfo:
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)  # no preflight involved
+
+    assert token not in str(excinfo.value)
+
+
+def test_build_request_refuses_token_in_alias(s):
+    token = "hf_" + "c" * 12
+    spec = make_spec(inputs={"raw": "raw", "cache": "cache", "extra": f"s3://{BUCKET}/{token}/"})
+
+    with pytest.raises(TokenInSpecError):
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+
+
+def test_build_request_refuses_token_in_env_value(s):
+    token = "hf_" + "d" * 12
+    spec = make_spec(env={"RUN_LABEL": token})
+
+    with pytest.raises(TokenInSpecError) as excinfo:
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+
+    assert token not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("key", ["HF_TOKEN", "API_KEY", "db_password", "MY_SECRET_ID"])
+def test_build_request_refuses_credential_env_key(s, key):
+    spec = make_spec(env={key: "not-a-secret-value"})
+
+    with pytest.raises(TokenInSpecError, match=key):
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+
+
+def test_preflight_reports_token_in_command_without_echoing_it(s):
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+    token = "hf_" + "e" * 12
+    spec = make_spec(command=[*BUILD_COMMAND, token])
+
+    problems = preflight(spec, s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
+
+    assert len(problems) == 1
+    assert "command" in problems[0]
+    assert token not in problems[0]
+
+
+def test_preflight_reports_credential_env_key(s):
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+
+    problems = preflight(make_spec(env={"HF_TOKEN": "x"}), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
+
+    assert len(problems) == 1
+    assert "HF_TOKEN" in problems[0]
+
+
+# Dataset immutability and the {dataset_version} placeholder (review I2)
+
+
+def test_dataset_version_placeholder_resolves(s):
+    spec = make_spec(command=["build-dataset", "--version", "{dataset_version}", "{output:dataset}"])
+
+    assert resolve_command(spec, s) == ["build-dataset", "--version", "v1", "/opt/ml/processing/output/dataset"]
+    assert resolve_command(spec, local=True) == ["build-dataset", "--version", "v1", "data/"]
+
+
+def test_dataset_version_placeholder_needs_version():
+    with pytest.raises(JobSpecError, match="dataset_version"):
+        make_spec(dataset_version=None, outputs={}, inputs={}, command=["x", "{dataset_version}"])
+
+
+def test_dataset_output_version_flag_must_match_dataset_version():
+    with pytest.raises(JobSpecError, match="does not match"):
+        make_spec(command=["build-dataset", "--version", "v2", "{output:dataset}"])
+
+
+def test_dataset_output_version_flag_equals_form_is_checked():
+    with pytest.raises(JobSpecError, match="does not match"):
+        make_spec(command=["build-dataset", "--version=v2", "{output:dataset}"])
+
+
+def test_dataset_output_needs_version_flag():
+    with pytest.raises(JobSpecError, match="--version"):
+        make_spec(command=["build-dataset", "{output:dataset}"])
+
+
+def test_s3_output_into_dataset_storage_is_rejected():
+    with pytest.raises(JobSpecError, match="dataset alias"):
+        make_spec(outputs={"dataset": f"s3://{BUCKET}/datasets/qshield-ner/"})
+
+
+def test_s3_bucket_root_output_is_rejected():
+    with pytest.raises(JobSpecError, match="dataset alias"):
+        make_spec(outputs={"dataset": f"s3://{BUCKET}/"}, command=["build-dataset", "--version", "v1"])
+
+
+# Training requests validated by botocore (review I3)
+
+
+def test_launch_submits_training_job_spot(s):
+    sm, sm_stub = make_sm()
+    spec = make_training_spec()
+    sm_stub.add_response(
+        "create_training_job",
+        {"TrainingJobArn": "arn:x"},
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW),
+    )
+    quotas, _ = make_quotas([quota(SPOT_QUOTA, 1.0)])
+    ecr, _ = make_ecr(present=True)
+
+    name = launch(spec, s, sm=sm, quotas=quotas, ecr=ecr, tag=TAG, now=NOW)
+
+    assert name == "qs-train-ner-20261205-093015"
+    sm_stub.assert_no_pending_responses()
+
+
+def test_launch_submits_training_job_on_demand(s):
+    sm, sm_stub = make_sm()
+    spec = make_training_spec(spot=False)
+    sm_stub.add_response(
+        "create_training_job",
+        {"TrainingJobArn": "arn:x"},
+        build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW),
+    )
+    quotas, _ = make_quotas([quota("ml.g5.xlarge for training job usage", 1.0)])
+    ecr, _ = make_ecr(present=True)
+
+    name = launch(spec, s, sm=sm, quotas=quotas, ecr=ecr, tag=TAG, now=NOW)
+
+    assert name == "qs-train-ner-20261205-093015"
+    sm_stub.assert_no_pending_responses()

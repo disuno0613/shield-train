@@ -37,6 +37,7 @@ TERMINAL_STATES = frozenset({"Completed", "Failed", "Stopped"})
 _NAME_RE = re.compile(r"[a-z0-9-]{1,30}")
 _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{10,}")
+_SENSITIVE_KEY_RE = re.compile(r"(?i)(token|secret|password|api_key)")
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]*)\}")
 _RESERVED_ENV = frozenset(
     {
@@ -60,6 +61,10 @@ class PreflightError(RuntimeError):
     def __init__(self, problems: list[str]) -> None:
         self.problems = list(problems)
         super().__init__("; ".join(self.problems))
+
+
+class TokenInSpecError(RuntimeError):
+    """Raised when a job request would carry a credential: a token-like value or a credential-named env key."""
 
 
 class LaunchError(RuntimeError):
@@ -167,9 +172,66 @@ def _validate(spec: JobSpec, where: str) -> None:
         except InvalidVersionError as exc:
             fail(str(exc))
 
+    for name, alias in spec.outputs.items():
+        if alias.startswith("s3://") and (_s3_key(alias) == "" or _s3_key(alias).startswith("datasets")):
+            fail(f"output {name} is an s3:// path into dataset storage; use the dataset alias instead")
+
     for arg in spec.command:
         for token in _PLACEHOLDER_RE.findall(arg):
             _check_token(spec, token, where)
+
+    if "dataset" in spec.outputs.values():
+        _check_dataset_output(spec, where)
+
+
+def _s3_key(uri: str) -> str:
+    """The key part of ``s3://bucket/key``, or "" for a bucket-only URI."""
+    _, _, rest = uri[len("s3://") :].partition("/")
+    return rest
+
+
+def _version_flag_values(command: list[str]) -> list[str]:
+    """Every value given to ``--version`` in ``command``, in either ``--version V`` or ``--version=V`` form."""
+    values: list[str] = []
+    for index, arg in enumerate(command):
+        if arg == "--version":
+            values.append(command[index + 1] if index + 1 < len(command) else "")
+        elif arg.startswith("--version="):
+            values.append(arg.split("=", 1)[1])
+    return values
+
+
+def _check_dataset_output(spec: JobSpec, where: str) -> None:
+    """A ``dataset`` output writes version ``dataset_version``, so the command must write that same version."""
+    if spec.dataset_version is None:
+        raise JobSpecError(f"{where}: an output is 'dataset' so dataset_version must be set")
+    values = _version_flag_values(spec.command)
+    if not values:
+        raise JobSpecError(f"{where}: a dataset output needs --version {{dataset_version}} in the command")
+    for value in values:
+        if value not in ("{dataset_version}", spec.dataset_version):
+            raise JobSpecError(
+                f"{where}: --version {value} does not match dataset_version {spec.dataset_version}; "
+                "the dataset would be written under a different version"
+            )
+
+
+def _credential_findings(spec: JobSpec) -> list[str]:
+    """Credentials that must not reach a job request. Messages name the place, never the value."""
+    findings: list[str] = []
+    for index, arg in enumerate(spec.command):
+        if _TOKEN_RE.search(arg):
+            findings.append(f"command argument {index} contains a Hugging Face token")
+    for label, mapping in (("input", spec.inputs), ("output", spec.outputs)):
+        for name, alias in mapping.items():
+            if _TOKEN_RE.search(alias):
+                findings.append(f"{label} {name} alias contains a Hugging Face token")
+    for key, value in spec.env.items():
+        if _SENSITIVE_KEY_RE.search(key):
+            findings.append(f"env key {key} names a credential: tokens and secrets never go in job specs")
+        if _TOKEN_RE.search(value):
+            findings.append(f"env {key} contains a Hugging Face token: the job reads its secret itself")
+    return findings
 
 
 def _check_named_aliases(mapping: Any, label: str, where: str, *, output: bool) -> None:
@@ -201,6 +263,10 @@ def _alias_ok(alias: str, *, output: bool) -> bool:
 
 def _check_token(spec: JobSpec, token: str, where: str) -> None:
     role, _, name = token.partition(":")
+    if token == "dataset_version":
+        if spec.dataset_version is None:
+            raise JobSpecError(f"{where}: placeholder {{dataset_version}} needs dataset_version to be set")
+        return
     if token in ("model", "checkpoints"):
         if spec.kind != "training":
             raise JobSpecError(f"{where}: placeholder {{{token}}} is only available to training jobs")
@@ -237,6 +303,10 @@ def _resolve_token(spec: JobSpec, token: str, local: bool) -> str:
         return "data/model" if local else "/opt/ml/model"
     if token == "checkpoints":
         return "data/checkpoints" if local else "/opt/ml/checkpoints"
+    if token == "dataset_version":
+        if spec.dataset_version is None:
+            raise JobSpecError("placeholder {dataset_version} needs dataset_version to be set")
+        return spec.dataset_version
     role, _, name = token.partition(":")
     if role == "input":
         if local:
@@ -296,7 +366,13 @@ def _remote_output(alias: str, s: AwsSettings) -> str:
 
 
 def build_request(spec: JobSpec, s: AwsSettings, image_uri: str, now: datetime) -> dict[str, Any]:
-    """Keyword arguments for ``create_processing_job`` or ``create_training_job``. Never contains a token."""
+    """Keyword arguments for ``create_processing_job`` or ``create_training_job``. Never contains a token.
+
+    Raises ``TokenInSpecError`` if the spec carries a credential, whether or not preflight ran.
+    """
+    findings = _credential_findings(spec)
+    if findings:
+        raise TokenInSpecError("refusing to build the job request: " + "; ".join(findings))
     if not s.role_arn:
         raise SettingsError("role_arn is not set: run qshield aws sync-outputs")
     name = job_name(spec, now)
@@ -475,11 +551,7 @@ def preflight(
                 f"dataset version {version} already exists in S3; versions are immutable: choose a new dataset_version"
             )
 
-    for key, value in spec.env.items():
-        if _TOKEN_RE.search(value):
-            problems.append(
-                f"env {key} looks like a Hugging Face token: tokens never go in job specs (the job reads its secret)"
-            )
+    problems.extend(_credential_findings(spec))
     return problems
 
 
