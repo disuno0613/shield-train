@@ -2,7 +2,7 @@
   "app": "uv run --group infra python app.py",
   "context": {
     "region": "eu-central-1",
-    "budget_usd": 300,
+    "budget_usd": 1000,
     "mlflow_enabled": true
   }
 }
