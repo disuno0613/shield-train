@@ -154,12 +154,11 @@ def translit_example(
 def lowercase_example(ex: Example) -> Example:
     """Return a lowercased copy of ``ex``. Spans are unchanged.
 
-    If lowercasing changes the text length (for example ``İ``), ``ex`` is
-    returned unchanged so that spans stay valid.
+    Lowercasing is done per character. A character whose lowercase form is
+    more than one code point (for example ``İ``) is kept as is, so the text
+    length never changes and spans stay valid.
     """
-    new_text = ex.text.lower()
-    if len(new_text) != len(ex.text):
-        return ex
+    new_text = "".join(c.lower() if len(c.lower()) == 1 else c for c in ex.text)
     return make_example(
         new_text,
         ex.spans,

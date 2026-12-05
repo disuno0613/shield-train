@@ -100,6 +100,20 @@ def test_unknown_scheme_rejected():
         transliterate("Айдар", "nope", random.Random(0))
 
 
+def test_transliterate_exact_offset_map_for_sh():
+    assert transliterate("щ", "kk_latin_2021", random.Random(0)) == ("şş", [0, 2])
+
+
+def test_lowercase_example_keeps_length_with_dotted_capital_i():
+    ex = make_example("İstanbul Айдар", [Span(9, 14, "PERSON")], lang="mixed", script="mixed",
+                      source="kaznerd", is_synthetic=False, is_augmented=False, annotated_labels=ALL_LABELS, id="k6")
+    out = lowercase_example(ex)
+    assert len(out.text) == len(ex.text)
+    assert out.text == "İstanbul айдар"
+    assert out.spans == ex.spans
+    assert out.id.endswith("#lc") and out.is_augmented is True
+
+
 def test_lowercase_example():
     ex = make_example("Айдар Ахметов, Алматы", [Span(0, 13, "PERSON")], lang="kk", script="cyrl",
                       source="kaznerd", is_synthetic=False, is_augmented=False, annotated_labels=ALL_LABELS, id="k5")
