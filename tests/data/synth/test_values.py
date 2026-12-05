@@ -1,4 +1,5 @@
 import random
+import re
 from pathlib import Path
 
 from qshield.data.synth.values import ValueFactory, ValuePools
@@ -93,3 +94,23 @@ def test_render_helpers_return_strings():
         assert isinstance(value, str) and value.strip()
 
 
+
+
+def test_contract_values_carry_a_marker():
+    rng = random.Random(21)
+    f = ValueFactory(_pools(), rng)
+    for lang in ("kk", "ru", "en"):
+        for _ in range(200):
+            assert re.search(r"№|No\.", f.contract_id(lang)), lang
+
+
+def test_kk_name_lists_exclude_non_names():
+    p = _pools()
+    kk = set(p.kk_first_m) | set(p.kk_first_f) | set(p.kk_surname)
+    assert not kk & {"Халық", "Ханым", "Олег"}
+
+
+def test_codenames_exclude_public_brands():
+    p = _pools()
+    removed = {"Kaspi-2", "Marvel-1", "Samruk", "Galaxy-8", "Mustang", "Orion", "Mercury", "Vega"}
+    assert not set(p.codenames) & removed

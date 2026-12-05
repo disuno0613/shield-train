@@ -11,7 +11,7 @@
 - id: kk-003
   split: train
   hard_negative: false
-  text: "Шарт {c:contract} бойынша төлем {f:financial} көлемінде жасалды."
+  text: "{c:contract|Шарт} бойынша төлем {f:financial} көлемінде жасалды."
 - id: kk-004
   split: train
   hard_negative: false
@@ -19,7 +19,7 @@
 - id: kk-005
   split: heldout
   hard_negative: false
-  text: "Шот иесі {p:person}, IBAN {ib:iban}, сома {m:financial_bare} тг."
+  text: "Шот иесі {p:person}, IBAN {ib:iban}, сома {m:financial_bare}."
 - id: kk-006
   split: train
   hard_negative: false
@@ -39,7 +39,7 @@
 - id: kk-010
   split: heldout
   hard_negative: false
-  text: "Инвойс: {o:org}, сома {f:financial}, шарт {c:contract}."
+  text: "Инвойс: {o:org}, сома {f:financial}, {c:contract|шарт}."
 - id: kk-011
   split: train
   hard_negative: false
@@ -87,7 +87,7 @@
 - id: kk-022
   split: train
   hard_negative: false
-  text: "Келісім-шарт {c:contract} аясында {o:org} {f:financial} төледі."
+  text: "{c:contract|Келісім-шарт} аясында {o:org} {f:financial} төледі."
 - id: kk-023
   split: train
   hard_negative: false
@@ -111,7 +111,7 @@
 - id: kk-028
   split: train
   hard_negative: false
-  text: "Өтінім {c:contract}: {p:person} {f:financial} сұрайды."
+  text: "{c:contract|Өтінім}: {p:person} {f:financial} сұрайды."
 - id: kk-029
   split: train
   hard_negative: false
@@ -131,7 +131,7 @@
 - id: kk-033
   split: train
   hard_negative: false
-  text: "Шарт {c:contract}, тараптар: {o:org} және {p:person}."
+  text: "{c:contract|Шарт}, тараптар: {o:org} және {p:person}."
 - id: kk-034
   split: train
   hard_negative: false
@@ -139,7 +139,7 @@
 - id: kk-035
   split: heldout
   hard_negative: false
-  text: "{p:person} ақшаны {m:financial_bare} тг көлемінде аударды, IBAN {ib:iban}."
+  text: "{p:person} ақшаны {m:financial_bare} көлемінде аударды, IBAN {ib:iban}."
 - id: kk-036
   split: train
   hard_negative: false
@@ -155,7 +155,7 @@
 - id: kk-039
   split: train
   hard_negative: false
-  text: "Жалақы {m:financial_bare} тг, қызметкер {p:person}, лауазымы {jb:job}."
+  text: "Жалақы {m:financial_bare}, қызметкер {p:person}, лауазымы {jb:job}."
 - id: kk-040
   split: heldout
   hard_negative: false
@@ -171,7 +171,7 @@
 - id: kk-043
   split: train
   hard_negative: false
-  text: "Бұйрық {c:contract} бойынша қызметкер {p:person} жұмыстан босатылды."
+  text: "{c:contract|Бұйрық} бойынша қызметкер {p:person} жұмыстан босатылды."
 - id: kk-044
   split: train
   hard_negative: false
@@ -191,7 +191,7 @@
 - id: kk-048
   split: train
   hard_negative: false
-  text: "Тапсырыс {c:contract} үшін {f:financial} төлеу керек, алушы {p:person}."
+  text: "{c:contract|Тапсырыс} үшін {f:financial} төлеу керек, алушы {p:person}."
 - id: kk-049
   split: train
   hard_negative: false
@@ -207,7 +207,7 @@
 - id: kk-052
   split: train
   hard_negative: false
-  text: "Қызметтің құны {f:financial}, шарт {c:contract}, күні {d:date}."
+  text: "Қызметтің құны {f:financial}, {c:contract|шарт}, күні {d:date}."
 - id: kk-053
   split: train
   hard_negative: false
@@ -231,7 +231,7 @@
 - id: kk-058
   split: train
   hard_negative: false
-  text: "Қаржы есебі: {o:org}, {m:financial_bare} тг, {d:date}."
+  text: "Қаржы есебі: {o:org}, {m:financial_bare}, {d:date}."
 - id: kk-059
   split: train
   hard_negative: false

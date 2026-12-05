@@ -293,13 +293,13 @@ class ValueFactory:
         y = r.randint(2015, 2026)
         if self._key(lang) == "en":
             suffix = r.choice(_CONTRACT_SUFFIXES["latn"])
-            forms = (f"No. {suffix}-{y}/{n:03d}", f"CT-{y}-{n:04d}", f"№ {n}/{suffix}", f"{suffix}/{n}-{y}")
+            forms = (f"No. {suffix}-{y}/{n:03d}", f"No. CT-{y}-{n:04d}", f"No. {n}/{suffix}", f"No. {suffix}/{n}-{y}")
         else:
             suffix = r.choice(_CONTRACT_SUFFIXES["cyrl"])
             letter = r.choice("АБВГ")
             forms = (
-                f"№ {n}/{y}-{suffix}", f"№{n}-{suffix}", f"{n}/{y}",
-                f"№ {n}{letter}/{y}", f"{suffix}-{y}/{n}", f"№ {n}-{letter}",
+                f"№ {n}/{y}-{suffix}", f"№{n}-{suffix}",
+                f"№ {n}{letter}/{y}", f"№ {suffix}-{y}/{n}", f"№ {n}-{letter}",
             )
         return r.choice(forms)
 

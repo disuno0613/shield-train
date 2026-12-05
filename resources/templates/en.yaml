@@ -11,7 +11,7 @@
 - id: en-003
   split: train
   hard_negative: false
-  text: "Payment under contract {c:contract} totalled {f:financial}."
+  text: "Payment under {c:contract|contract} totalled {f:financial}."
 - id: en-004
   split: train
   hard_negative: false
@@ -19,7 +19,7 @@
 - id: en-005
   split: heldout
   hard_negative: false
-  text: "Account holder {p:person}, IBAN {ib:iban}, amount {m:financial_bare} KZT."
+  text: "Account holder {p:person}, IBAN {ib:iban}, amount {m:financial_bare}."
 - id: en-006
   split: train
   hard_negative: false
@@ -39,7 +39,7 @@
 - id: en-010
   split: heldout
   hard_negative: false
-  text: "Invoice from {o:org}, total {f:financial}, contract {c:contract}."
+  text: "Invoice from {o:org}, total {f:financial}, {c:contract|contract}."
 - id: en-011
   split: train
   hard_negative: false
@@ -87,7 +87,7 @@
 - id: en-022
   split: train
   hard_negative: false
-  text: "Agreement {c:contract} signed, {o:org} will pay {f:financial}."
+  text: "{c:contract|Agreement} signed, {o:org} will pay {f:financial}."
 - id: en-023
   split: train
   hard_negative: false
@@ -111,7 +111,7 @@
 - id: en-028
   split: train
   hard_negative: false
-  text: "Request {c:contract}: {p:person} asks for {f:financial}."
+  text: "{c:contract|Request}: {p:person} asks for {f:financial}."
 - id: en-029
   split: train
   hard_negative: false
@@ -131,7 +131,7 @@
 - id: en-033
   split: train
   hard_negative: false
-  text: "Contract {c:contract} between {o:org} and {p:person}."
+  text: "{c:contract|Contract} between {o:org} and {p:person}."
 - id: en-034
   split: train
   hard_negative: false
@@ -139,7 +139,7 @@
 - id: en-035
   split: heldout
   hard_negative: false
-  text: "{p:person} sent {m:financial_bare} KZT, IBAN {ib:iban}."
+  text: "{p:person} sent {m:financial_bare}, IBAN {ib:iban}."
 - id: en-036
   split: train
   hard_negative: false
@@ -155,7 +155,7 @@
 - id: en-039
   split: train
   hard_negative: false
-  text: "Salary {m:financial_bare} KZT, employee {p:person}, role {jb:job}."
+  text: "Salary {m:financial_bare}, employee {p:person}, role {jb:job}."
 - id: en-040
   split: heldout
   hard_negative: false
@@ -171,7 +171,7 @@
 - id: en-043
   split: train
   hard_negative: false
-  text: "Order {c:contract}: employee {p:person} was transferred to another unit."
+  text: "{c:contract|Order}: employee {p:person} was transferred to another unit."
 - id: en-044
   split: train
   hard_negative: false
@@ -191,7 +191,7 @@
 - id: en-048
   split: train
   hard_negative: false
-  text: "Order {c:contract} needs {f:financial} paid to {p:person}."
+  text: "{c:contract|Order} needs {f:financial} paid to {p:person}."
 - id: en-049
   split: train
   hard_negative: false
@@ -207,7 +207,7 @@
 - id: en-052
   split: train
   hard_negative: false
-  text: "Service fee {f:financial}, contract {c:contract}, date {d:date}."
+  text: "Service fee {f:financial}, {c:contract|contract}, date {d:date}."
 - id: en-053
   split: train
   hard_negative: false
@@ -231,7 +231,7 @@
 - id: en-058
   split: train
   hard_negative: false
-  text: "Finance report: {o:org}, {m:financial_bare} KZT, {d:date}."
+  text: "Finance report: {o:org}, {m:financial_bare}, {d:date}."
 - id: en-059
   split: train
   hard_negative: false

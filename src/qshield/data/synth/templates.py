@@ -46,7 +46,8 @@ SLOT_LABELS: dict[str, str | None] = {
     "bad_iin": None,
 }
 
-_SLOT_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*):([a-z_]+)\}")
+# {name:TYPE} or {name:TYPE|keyword}. The keyword is rendered before the value, and the span covers it.
+_SLOT_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*):([a-z_]+)(?:\|([^{}|]+))?\}")
 _SPLITS = ("train", "heldout")
 _LANGS = ("kk", "ru", "en", "mixed")
 
@@ -65,12 +66,16 @@ def _validate(t: Template) -> None:
         raise ValueError(f"template {t.id}: unknown split {t.split!r}")
     names: set[str] = set()
     labelled = 0
-    for name, slot_type in _SLOT_RE.findall(t.text):
+    for name, slot_type, keyword in _SLOT_RE.findall(t.text):
         if name in names:
             raise ValueError(f"template {t.id}: duplicate slot name {name!r}")
         names.add(name)
         if slot_type not in SLOT_LABELS:
             raise ValueError(f"template {t.id}: unknown slot type {slot_type!r}")
+        if keyword and not keyword.strip():
+            raise ValueError(f"template {t.id}: empty keyword in slot {name!r}")
+        if slot_type == "contract" and not keyword:
+            raise ValueError(f"template {t.id}: contract slot {name!r} needs a keyword prefix")
         if SLOT_LABELS[slot_type] is not None:
             labelled += 1
     if t.is_hard_negative and labelled:
@@ -150,6 +155,7 @@ def render(template: Template, factory: ValueFactory, rng: random.Random) -> Exa
 
     ``{name:email}`` reuses the most recent ``person`` value in the same template, or draws a new
     person when there is none. Labelled slots become spans; the rest are plain text.
+    A ``|keyword`` prefix is rendered before the value with one space, and the span covers it.
     """
     text_template = template.text
     pieces: list[str] = []
@@ -179,6 +185,9 @@ def render(template: Template, factory: ValueFactory, rng: random.Random) -> Exa
             value = _value(slot_type, factory, template.lang)
         label = SLOT_LABELS[slot_type]
         start = length
+        keyword = match.group(3)
+        if keyword:
+            add(f"{keyword.strip()} ")
         add(value)
         if label is not None:
             spans.append(Span(start, length, label))

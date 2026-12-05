@@ -11,7 +11,7 @@
 - id: mx-003
   split: train
   hard_negative: false
-  text: "Contract {c:contract} бойынша payment {f:financial} жасалды."
+  text: "{c:contract|Contract} бойынша payment {f:financial} жасалды."
 - id: mx-004
   split: train
   hard_negative: false
@@ -19,7 +19,7 @@
 - id: mx-005
   split: heldout
   hard_negative: false
-  text: "Шот иесі {p:person}, IBAN {ib:iban}, amount {m:financial_bare} тг."
+  text: "Шот иесі {p:person}, IBAN {ib:iban}, amount {m:financial_bare}."
 - id: mx-006
   split: train
   hard_negative: false
@@ -39,7 +39,7 @@
 - id: mx-010
   split: heldout
   hard_negative: false
-  text: "Invoice: {o:org}, сумма {f:financial}, договор {c:contract}, thanks."
+  text: "Invoice: {o:org}, сумма {f:financial}, {c:contract|договор}, thanks."
 - id: mx-011
   split: train
   hard_negative: false
@@ -87,7 +87,7 @@
 - id: mx-022
   split: train
   hard_negative: false
-  text: "Келісім-шарт {c:contract} аясында {o:org} paid {f:financial}."
+  text: "{c:contract|Келісім-шарт} аясында {o:org} paid {f:financial}."
 - id: mx-023
   split: train
   hard_negative: false
@@ -111,7 +111,7 @@
 - id: mx-028
   split: train
   hard_negative: false
-  text: "Заявка {c:contract}: {p:person} просит {f:financial} тенге."
+  text: "{c:contract|Заявка}: {p:person} просит {f:financial}."
 - id: mx-029
   split: train
   hard_negative: false
@@ -131,7 +131,7 @@
 - id: mx-033
   split: train
   hard_negative: false
-  text: "Договор {c:contract} between {o:org} және {p:person}."
+  text: "{c:contract|Договор} between {o:org} және {p:person}."
 - id: mx-034
   split: train
   hard_negative: false
@@ -139,7 +139,7 @@
 - id: mx-035
   split: heldout
   hard_negative: false
-  text: "{p:person} аударды {m:financial_bare} тг, IBAN {ib:iban}, done."
+  text: "{p:person} аударды {m:financial_bare}, IBAN {ib:iban}, done."
 - id: mx-036
   split: train
   hard_negative: false
@@ -155,7 +155,7 @@
 - id: mx-039
   split: train
   hard_negative: false
-  text: "Жалақы {m:financial_bare} тг, employee {p:person}, лауазымы {jb:job}."
+  text: "Жалақы {m:financial_bare}, employee {p:person}, лауазымы {jb:job}."
 - id: mx-040
   split: heldout
   hard_negative: false
@@ -171,7 +171,7 @@
 - id: mx-043
   split: train
   hard_negative: false
-  text: "Приказ {c:contract}: employee {p:person} переведён в другой отдел."
+  text: "{c:contract|Приказ}: employee {p:person} переведён в другой отдел."
 - id: mx-044
   split: train
   hard_negative: false
@@ -191,7 +191,7 @@
 - id: mx-048
   split: train
   hard_negative: false
-  text: "Заказ {c:contract} оплатить {f:financial}, recipient {p:person}."
+  text: "{c:contract|Заказ} оплатить {f:financial}, recipient {p:person}."
 - id: mx-049
   split: train
   hard_negative: false
@@ -207,7 +207,7 @@
 - id: mx-052
   split: train
   hard_negative: false
-  text: "Service fee {f:financial}, договор {c:contract}, күні {d:date}."
+  text: "Service fee {f:financial}, {c:contract|договор}, күні {d:date}."
 - id: mx-053
   split: train
   hard_negative: false
@@ -231,7 +231,7 @@
 - id: mx-058
   split: train
   hard_negative: false
-  text: "Finance report: {o:org}, {m:financial_bare} тг, {d:date}."
+  text: "Finance report: {o:org}, {m:financial_bare}, {d:date}."
 - id: mx-059
   split: train
   hard_negative: false

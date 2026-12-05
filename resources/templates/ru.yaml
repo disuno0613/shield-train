@@ -11,7 +11,7 @@
 - id: ru-003
   split: train
   hard_negative: false
-  text: "По договору {c:contract} оплата составила {f:financial}."
+  text: "По {c:contract|договору} оплата составила {f:financial}."
 - id: ru-004
   split: train
   hard_negative: false
@@ -19,7 +19,7 @@
 - id: ru-005
   split: heldout
   hard_negative: false
-  text: "Владелец счёта {p:person}, IBAN {ib:iban}, сумма {m:financial_bare} тг."
+  text: "Владелец счёта {p:person}, IBAN {ib:iban}, сумма {m:financial_bare}."
 - id: ru-006
   split: train
   hard_negative: false
@@ -39,7 +39,7 @@
 - id: ru-010
   split: heldout
   hard_negative: false
-  text: "Счёт-фактура: {o:org}, сумма {f:financial}, договор {c:contract}."
+  text: "Счёт-фактура: {o:org}, сумма {f:financial}, {c:contract|договор}."
 - id: ru-011
   split: train
   hard_negative: false
@@ -87,7 +87,7 @@
 - id: ru-022
   split: train
   hard_negative: false
-  text: "Договор {c:contract} подписан, {o:org} перечислит {f:financial}."
+  text: "{c:contract|Договор} подписан, {o:org} перечислит {f:financial}."
 - id: ru-023
   split: train
   hard_negative: false
@@ -111,7 +111,7 @@
 - id: ru-028
   split: train
   hard_negative: false
-  text: "Заявка {c:contract}: {p:person} просит {f:financial}."
+  text: "{c:contract|Заявка}: {p:person} просит {f:financial}."
 - id: ru-029
   split: train
   hard_negative: false
@@ -131,7 +131,7 @@
 - id: ru-033
   split: train
   hard_negative: false
-  text: "Договор {c:contract}, стороны: {o:org} и {p:person}."
+  text: "{c:contract|Договор}, стороны: {o:org} и {p:person}."
 - id: ru-034
   split: train
   hard_negative: false
@@ -139,7 +139,7 @@
 - id: ru-035
   split: heldout
   hard_negative: false
-  text: "{p:person} перевёл {m:financial_bare} тг, IBAN {ib:iban}."
+  text: "{p:person} перевёл {m:financial_bare}, IBAN {ib:iban}."
 - id: ru-036
   split: train
   hard_negative: false
@@ -155,7 +155,7 @@
 - id: ru-039
   split: train
   hard_negative: false
-  text: "Оклад {m:financial_bare} тг, сотрудник {p:person}, должность {jb:job}."
+  text: "Оклад {m:financial_bare}, сотрудник {p:person}, должность {jb:job}."
 - id: ru-040
   split: heldout
   hard_negative: false
@@ -171,7 +171,7 @@
 - id: ru-043
   split: train
   hard_negative: false
-  text: "Приказ {c:contract}: сотрудник {p:person} переведён в другой отдел."
+  text: "{c:contract|Приказ}: сотрудник {p:person} переведён в другой отдел."
 - id: ru-044
   split: train
   hard_negative: false
@@ -191,7 +191,7 @@
 - id: ru-048
   split: train
   hard_negative: false
-  text: "Заказ {c:contract} оплатить {f:financial}, получатель {p:person}."
+  text: "{c:contract|Заказ} оплатить {f:financial}, получатель {p:person}."
 - id: ru-049
   split: train
   hard_negative: false
@@ -207,7 +207,7 @@
 - id: ru-052
   split: train
   hard_negative: false
-  text: "Стоимость услуги {f:financial}, договор {c:contract}, дата {d:date}."
+  text: "Стоимость услуги {f:financial}, {c:contract|договор}, дата {d:date}."
 - id: ru-053
   split: train
   hard_negative: false
@@ -231,7 +231,7 @@
 - id: ru-058
   split: train
   hard_negative: false
-  text: "Финансовый отчёт: {o:org}, {m:financial_bare} тг, {d:date}."
+  text: "Финансовый отчёт: {o:org}, {m:financial_bare}, {d:date}."
 - id: ru-059
   split: train
   hard_negative: false

@@ -114,3 +114,50 @@ def test_render_is_deterministic():
         return [render(t, f, rng).text for t in ts]
 
     assert run() == run()
+
+
+def _all_templates(lang):
+    tdir = RES / "templates"
+    return load_templates(tdir, lang, "train") + load_templates(tdir, lang, "heldout")
+
+
+def test_contract_spans_start_with_keyword_and_carry_marker():
+    pools = ValuePools.load(RES, "train")
+    for lang in ("kk", "ru", "en", "mixed"):
+        for t in _all_templates(lang):
+            keywords = re.findall(r"\{\w+:contract\|([^{}|]+)\}", t.text)
+            if not keywords:
+                continue
+            for seed in range(5):
+                rng = random.Random(seed)
+                ex = render(t, ValueFactory(pools, rng), rng)
+                spans = [s for s in ex.spans if s.label == "CONTRACT_ID"]
+                assert len(spans) == len(keywords), t.id
+                for sp, kw in zip(spans, keywords):
+                    text = ex.text[sp.start:sp.end]
+                    assert text.startswith(kw.strip()), (t.id, text)
+                    assert re.search(r"№|No\.", text), (t.id, text)
+
+
+def test_every_contract_slot_has_a_keyword():
+    for lang in ("kk", "ru", "en", "mixed"):
+        for t in _all_templates(lang):
+            assert not re.search(r"\{\w+:contract\}", t.text), t.id
+
+
+def test_keyword_prefix_on_non_contract_slot():
+    rng = random.Random(4)
+    f = ValueFactory(ValuePools.load(RES, "train"), rng)
+    t = Template(id="k1", lang="ru", split="train", is_hard_negative=False,
+                 text="Документ: {p:person|Клиент}, ИИН {i:iin}.")
+    ex = render(t, f, rng)
+    assert [s.label for s in ex.spans] == ["PERSON", "NUM_ID"]
+    assert ex.text.startswith("Документ: Клиент ")
+    assert ex.text[ex.spans[0].start:ex.spans[0].end].startswith("Клиент ")
+
+
+def test_bare_financial_has_no_trailing_currency_word():
+    pat = re.compile(r"\{\w+:financial(?:_bare)?\}\s*(?:тг|тенге|теңге|KZT|USD|руб|tenge)")
+    for lang in ("kk", "ru", "en", "mixed"):
+        for t in _all_templates(lang):
+            assert not pat.search(t.text), t.id
