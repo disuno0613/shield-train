@@ -69,7 +69,7 @@ DEV_HASH_MODULUS = 10_000
 MAX_ATTEMPTS_PER_MENTION = 50
 LLM_LANGS: tuple[str, ...] = ("kk", "ru", "en", "mixed")
 
-_LLM_MISSING_MODEL = "set llm.model_id (eu.anthropic.* Sonnet inference profile)"
+_LLM_MISSING_MODEL = "set llm.model_id to a Bedrock inference profile id"
 # GenerateStats counters for rows that were not kept.
 _LLM_DROP_FIELDS = ("bad_json", "missing_values", "overlap", "misaligned")
 DATASET_EXPERIMENT = "qshield-datasets"
@@ -103,6 +103,8 @@ class LLMConfig:
     test_styles: list[str] = field(default_factory=list)
     test_topics: list[str] = field(default_factory=list)
     concurrency: int = 8
+    # Bounds each reply, reasoning tokens included. A cut-off reply is not valid JSON, so it is dropped.
+    max_tokens: int = 4096
     cache_dir: str | None = None
     seed_dir: Path | None = None
     max_error_rate: float = 0.02
@@ -297,11 +299,19 @@ def _resolve_llm_client(cfg: BuildConfig, llm_client: LLMClient | None) -> LLMCl
         return llm_client
     if cfg.llm.model_id is None:
         raise ValueError(_LLM_MISSING_MODEL)
-    return BedrockClient(cfg.llm.model_id, cfg.llm.region)
+    return BedrockClient(cfg.llm.model_id, cfg.llm.region, max_tokens=cfg.llm.max_tokens)
+
+
+def _usage(meter: BedrockClient | None) -> dict[str, int]:
+    """Counters of the calls ``meter`` made itself. Cache hits make no call, so they add nothing."""
+    if meter is None:
+        return {"llm_truncated": 0, "llm_input_tokens": 0, "llm_output_tokens": 0}
+    return meter.counters()
 
 
 def _llm_examples(
     client: LLMClient,
+    meter: BedrockClient | None,
     pools: ValuePools,
     n: int,
     styles: list[str],
@@ -313,13 +323,17 @@ def _llm_examples(
         return [], None
     factory = ValueFactory(pools, rng)
     specs = llm_gen.make_specs(factory, n, list(LLM_LANGS), styles, topics, rng)
+    before = _usage(meter)
     examples = list(
         llm_gen.generate(
             client, specs, rng, source="llm", max_workers=llm_cfg.concurrency,
             max_error_rate=llm_cfg.max_error_rate, min_calls_for_rate=llm_cfg.min_calls_for_rate,
         )
     )
-    return examples, dataclasses.asdict(llm_gen.generate.stats)  # type: ignore[attr-defined]
+    after = _usage(meter)
+    stats = dataclasses.asdict(llm_gen.generate.stats)  # type: ignore[attr-defined]
+    stats.update({key: after[key] - before[key] for key in after})
+    return examples, stats
 
 
 def _git_head() -> str:
@@ -450,10 +464,12 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None, *, sett
     The build is logged as an MLflow run when ``tracking.tracking_uri(settings)`` is set. ``settings`` is optional.
     """
     client: LLMClient | None = None
+    meter: BedrockClient | None = None
     caching: CachingClient | None = None
     if cfg.llm.enabled:
         _check_llm_config(cfg)
         client = _resolve_llm_client(cfg, llm_client)
+        meter = client if isinstance(client, BedrockClient) else None
         if cfg.llm.cache_dir is not None:
             if cfg.llm.model_id is None:
                 raise ValueError(_LLM_MISSING_MODEL)  # the cache key must name the model
@@ -519,10 +535,10 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None, *, sett
     llm_stats: dict[str, Any] = {"train": None, "test": None}
     if client is not None:
         llm_train, llm_stats["train"] = _llm_examples(
-            client, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng, cfg.llm,
+            client, meter, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng, cfg.llm,
         )
         llm_test, llm_stats["test"] = _llm_examples(
-            client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng, cfg.llm,
+            client, meter, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng, cfg.llm,
         )
         if caching is not None:
             llm_stats["cache"] = caching.stats()

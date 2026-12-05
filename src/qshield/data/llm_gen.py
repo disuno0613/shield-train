@@ -11,6 +11,7 @@ import hashlib
 import json
 import random
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -398,6 +399,11 @@ class BedrockClient:
     Retries ``RETRY_ERROR_CODES`` with exponential backoff and full jitter (sleep ``uniform(0, base * 2**attempt)``).
     Any other error, including auth errors, is raised at once.
 
+    The reply is the join of its ``text`` blocks only, so a reasoning model's ``reasoningContent`` is skipped.
+    ``max_tokens`` bounds the whole reply, reasoning tokens included. Sampling parameters are never sent: the
+    reasoning model rejects ``temperature``. ``counters()`` reports the calls made by this client: replies cut
+    off at ``max_tokens`` and token usage. Retried attempts are not counted.
+
     ``model_id`` has no default and is never hardcoded here. ``client``, ``sleep`` and ``uniform`` are
     injectable for tests.
     """
@@ -411,7 +417,7 @@ class BedrockClient:
         sleep: Callable[[float], None] = time.sleep,
         max_retries: int = 5,
         base_delay: float = 1.0,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         uniform: Callable[[float, float], float] = random.uniform,
     ) -> None:
         self.model_id = model_id
@@ -421,6 +427,18 @@ class BedrockClient:
         self.max_retries = max_retries
         self.base_delay = base_delay
         self.max_tokens = max_tokens
+        self._lock = threading.Lock()
+        self._truncated = 0
+        self._input_tokens = 0
+        self._output_tokens = 0
+
+    def counters(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "llm_truncated": self._truncated,
+                "llm_input_tokens": self._input_tokens,
+                "llm_output_tokens": self._output_tokens,
+            }
 
     def complete(self, system: str, user: str) -> str:
         request = {
@@ -438,6 +456,12 @@ class BedrockClient:
                     raise
                 self._sleep(self._uniform(0.0, self.base_delay * 2**attempt))
                 continue
+            usage = response.get("usage", {})
+            with self._lock:
+                self._input_tokens += int(usage.get("inputTokens", 0))
+                self._output_tokens += int(usage.get("outputTokens", 0))
+                if response.get("stopReason") == "max_tokens":
+                    self._truncated += 1
             content = response["output"]["message"]["content"]
             return "".join(block["text"] for block in content if "text" in block)
         raise AssertionError("unreachable")

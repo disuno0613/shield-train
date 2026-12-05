@@ -160,6 +160,19 @@ def test_role_bedrock_scoped_to_eu_anthropic(t):
     assert "'*'" not in resources
 
 
+def test_role_bedrock_allows_global_ergo_profile(t):
+    bedrock = [s for s in _statements(t) if _actions(s) & {"bedrock:InvokeModel"}]
+    actions = set().union(*(_actions(s) for s in bedrock))
+    assert actions == {"bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"}
+    resources = str([s["Resource"] for s in bedrock])
+    # Global cross-region inference needs the profile and the foundation model, including the region-less ARN.
+    assert "inference-profile/global.amazon.ergo-*" in resources
+    assert "arn:aws:bedrock:*:" in resources
+    assert "arn:aws:bedrock:::foundation-model/amazon.ergo-*" in resources
+    assert "arn:aws:bedrock:*::foundation-model/amazon.ergo-*" in resources
+    assert "'*'" not in resources
+
+
 def test_role_secret_access_limited_to_hf_secret(t):
     secret_ids = list(t.find_resources("AWS::SecretsManager::Secret").keys())
     assert len(secret_ids) == 1

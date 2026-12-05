@@ -112,7 +112,7 @@ def test_llm_topics_must_be_disjoint(tmp_path):
 def test_llm_enabled_without_model_id_raises(tmp_path):
     cfg = load_build_config(SMOKE, out_root=tmp_path)
     cfg.llm = dataclasses.replace(cfg.llm, enabled=True, model_id=None)
-    with pytest.raises(ValueError, match=re.escape("set llm.model_id (eu.anthropic.* Sonnet inference profile)")):
+    with pytest.raises(ValueError, match=re.escape("set llm.model_id to a Bedrock inference profile id")):
         build_dataset(cfg)
 
 
@@ -209,3 +209,52 @@ def test_prefilter_does_not_drop_eval_rows(tmp_path):
     out = build_dataset(load_build_config(SMOKE, out_root=tmp_path / "out", raw_root=raw), llm_client=FakeLLM())
     texts = [e.text for e in read_jsonl(out / "test_fewnerd.jsonl")]
     assert any("01.02.1985" in t for t in texts)
+
+
+class FakeConverseRuntime:
+    """Bedrock-shaped runtime: echoes the requested values, truncates the first reply, reports usage."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def converse(self, **kwargs):
+        self.calls += 1
+        user = kwargs["messages"][0]["content"][0]["text"]
+        values = json.loads(re.search(r"character for character: (\[.*\])", user).group(1))
+        text = json.dumps({"text": "Сообщение: " + " ; ".join(values)}, ensure_ascii=False)
+        stop = "end_turn"
+        if self.calls == 1:
+            text, stop = text[: len(text) // 2], "max_tokens"  # cut mid-JSON, so the parse drops it
+        return {
+            "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+            "stopReason": stop,
+            "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+        }
+
+
+def test_llm_stats_report_truncation_and_token_usage(tmp_path):
+    cfg = load_build_config(SMOKE, out_root=tmp_path)
+    cfg.llm = dataclasses.replace(cfg.llm, enabled=True, n_train=6, n_test=0, concurrency=1)
+    runtime = FakeConverseRuntime()
+    client = build_module.BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None)
+    out = build_dataset(cfg, llm_client=client)
+    train = json.loads((out / "stats.json").read_text(encoding="utf-8"))["llm"]["train"]
+    assert runtime.calls == 6
+    assert train["llm_truncated"] == 1
+    assert train["bad_json"] == 1  # the truncated reply is dropped by the parse
+    assert train["llm_input_tokens"] == 60
+    assert train["llm_output_tokens"] == 30
+
+
+def test_resolved_bedrock_client_gets_configured_model_region_and_max_tokens(monkeypatch):
+    calls = []
+
+    class Recorder:
+        def __init__(self, model_id, region, **kwargs):
+            calls.append({"model_id": model_id, "region": region, **kwargs})
+
+    monkeypatch.setattr(build_module, "BedrockClient", Recorder)  # no real boto3 client in tests
+    cfg = load_build_config(Path("configs/dataset/smoke-llm.yaml"))
+    cfg.llm = dataclasses.replace(cfg.llm, max_tokens=777)
+    build_module._resolve_llm_client(cfg, None)
+    assert calls == [{"model_id": "global.amazon.ergo-1.0", "region": "eu-central-1", "max_tokens": 777}]

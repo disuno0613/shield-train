@@ -15,8 +15,10 @@ synthetic:
   negatives: 40000
 llm:
   enabled: true
-  model_id: eu.anthropic.claude-sonnet-4-6  # EU inference profile; verified active 2026-12-05 (Claude 5+ not enabled for this account)
+  # Global inference profile, verified ACTIVE 2026-12-05. Temperature is not supported, so none is sent.
+  model_id: global.amazon.ergo-1.0
   region: eu-central-1
+  max_tokens: 4096  # reasoning tokens count against this; a cut-off reply is dropped as bad JSON
   n_train: 25000
   n_test: 3000
   train_styles: [casual chat message, customer support ticket, pasted email excerpt, short question, bug report, form-filling help, formal letter, voice-to-text transcript]

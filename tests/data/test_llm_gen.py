@@ -390,3 +390,55 @@ def test_llm_error_codes_reach_stats_json(tmp_path):
     stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
     assert stats["llm"]["train"]["llm_error_codes"] == {"ThrottlingException": 2}
     assert stats["llm"]["train"]["llm_errors"] == 2
+
+
+def _reply(text, *, stop="end_turn", reasoning=None, inp=10, out=20):
+    """A Converse response shaped like a reasoning model's: an optional reasoningContent block, then text."""
+    content = []
+    if reasoning is not None:
+        content.append({"reasoningContent": {"reasoningText": {"text": reasoning, "signature": "sig"}}})
+    content.append({"text": text})
+    return {
+        "output": {"message": {"role": "assistant", "content": content}},
+        "stopReason": stop,
+        "usage": {"inputTokens": inp, "outputTokens": out, "totalTokens": inp + out},
+    }
+
+
+class ScriptedRuntime:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.replies.pop(0)
+
+
+def test_bedrock_joins_only_text_blocks_and_skips_reasoning():
+    runtime = ScriptedRuntime([_reply('{"text": "ok"}', reasoning="first I will consider the values")])
+    client = BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None)
+    assert client.complete("sys", "usr") == '{"text": "ok"}'
+
+
+def test_bedrock_request_sends_max_tokens_and_never_temperature():
+    runtime = ScriptedRuntime([_reply("x")])
+    client = BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None, max_tokens=4096)
+    client.complete("sys", "usr")
+    assert runtime.calls[0]["inferenceConfig"] == {"maxTokens": 4096}
+
+
+def test_bedrock_default_max_tokens_is_4096():
+    assert inspect.signature(BedrockClient).parameters["max_tokens"].default == 4096
+
+
+def test_bedrock_counts_truncated_replies_and_tokens():
+    runtime = ScriptedRuntime([
+        _reply('{"text": "cut', stop="max_tokens", inp=100, out=4096),
+        _reply('{"text": "whole"}', inp=50, out=30),
+    ])
+    client = BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None)
+    # A truncated reply is returned as text; the parse step drops it as bad JSON.
+    assert client.complete("sys", "usr") == '{"text": "cut'
+    assert client.complete("sys", "usr") == '{"text": "whole"}'
+    assert client.counters() == {"llm_truncated": 1, "llm_input_tokens": 150, "llm_output_tokens": 4126}

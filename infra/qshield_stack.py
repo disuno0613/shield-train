@@ -27,8 +27,14 @@ MLFLOW_VERSION = "3.0"  # newest MLflow listed for SageMaker managed tracking se
 MLFLOW_SERVER_NAME = "qshield-mlflow"
 SAGEMAKER_ROLE_NAME = "QShieldSageMakerRole"
 BEDROCK_RESOURCES = [
+    # EU Anthropic profiles, kept so the model can be switched back.
     f"arn:aws:bedrock:eu-*:{Aws.ACCOUNT_ID}:inference-profile/eu.anthropic.*",
     "arn:aws:bedrock:eu-*::foundation-model/anthropic.*",
+    # Global Amazon Ergo profile. Global cross-region inference needs the profile and the foundation model,
+    # including the region-less foundation-model ARN.
+    f"arn:aws:bedrock:*:{Aws.ACCOUNT_ID}:inference-profile/global.amazon.ergo-*",
+    "arn:aws:bedrock:::foundation-model/amazon.ergo-*",
+    "arn:aws:bedrock:*::foundation-model/amazon.ergo-*",
 ]
 
 
