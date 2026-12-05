@@ -8,7 +8,7 @@ import os
 import random
 import subprocess
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import typer
 from botocore.exceptions import BotoCoreError, ClientError
@@ -39,6 +39,7 @@ from qshield.aws.storage import (
 )
 from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
+from qshield import tracking
 from qshield.data.schema import read_jsonl, text_hash
 from qshield.data.unlabeled import build_unlabeled
 from qshield.rules.engine import apply_rules
@@ -54,6 +55,8 @@ image_app = typer.Typer(help="CPU container image for SageMaker jobs.", no_args_
 app.add_typer(image_app, name="image")
 jobs_app = typer.Typer(help="SageMaker job status.", no_args_is_help=True)
 app.add_typer(jobs_app, name="jobs")
+mlflow_app = typer.Typer(help="SageMaker managed MLflow tracking server.", no_args_is_help=True)
+app.add_typer(mlflow_app, name="mlflow")
 
 # Failures that are reported as one ``error:`` line with exit code 1, never as a traceback.
 _CLI_ERRORS = (
@@ -106,7 +109,7 @@ def build_dataset_cmd(
         llm_changes["seed_dir"] = llm_cache_seed
     if llm_changes:
         cfg.llm = dataclasses.replace(cfg.llm, **llm_changes)
-    out = build_dataset(cfg)
+    out = build_dataset(cfg, settings=_optional_settings())
     typer.echo(f"wrote {out}")
 
 
@@ -295,6 +298,59 @@ def jobs_status(name: str) -> None:
     typer.echo(f"{name} ({state.kind}): {state.status}")
     if state.reason:
         typer.echo(f"reason: {state.reason}")
+
+
+def _optional_settings() -> AwsSettings | None:
+    """AWS settings when configured, else None. Used where AWS is optional (the dataset build logs to MLflow)."""
+    try:
+        return AwsSettings.load(require_outputs=False)
+    except SettingsError:
+        return None
+
+
+def _sagemaker_client() -> Any:
+    settings = AwsSettings.load(require_outputs=False)
+    return settings.session().client("sagemaker", region_name=settings.region)
+
+
+@mlflow_app.command("start")
+def mlflow_start() -> None:
+    """Start the managed MLflow tracking server (billed while it runs)."""
+    try:
+        tracking.start_server(_sagemaker_client())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo("start requested; check progress with: qshield mlflow status")
+
+
+@mlflow_app.command("stop")
+def mlflow_stop() -> None:
+    """Stop the managed MLflow tracking server."""
+    try:
+        tracking.stop_server(_sagemaker_client())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo("stop requested")
+
+
+@mlflow_app.command("status")
+def mlflow_status() -> None:
+    """Print the status of the managed MLflow tracking server."""
+    try:
+        status, active = tracking.server_status(_sagemaker_client())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"{tracking.SERVER_NAME}: {status} ({active})")
+
+
+@mlflow_app.command("ui")
+def mlflow_ui() -> None:
+    """Print a presigned URL that opens the MLflow UI."""
+    try:
+        url = tracking.presigned_ui_url(_sagemaker_client())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(url)
 
 
 def _fail(exc: Exception) -> NoReturn:

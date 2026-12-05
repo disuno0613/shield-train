@@ -21,7 +21,7 @@ def test_build_dataset_overrides(tmp_path):
 def test_build_dataset_llm_cache_options_reach_config(tmp_path, monkeypatch):
     captured = {}
 
-    def fake_build(cfg, llm_client=None):
+    def fake_build(cfg, llm_client=None, **kwargs):
         captured["cfg"] = cfg
         return tmp_path
 
@@ -46,7 +46,7 @@ def test_build_dataset_llm_cache_options_reach_config(tmp_path, monkeypatch):
 def test_build_dataset_llm_cache_defaults_to_none(tmp_path, monkeypatch):
     captured = {}
 
-    def fake_build(cfg, llm_client=None):
+    def fake_build(cfg, llm_client=None, **kwargs):
         captured["cfg"] = cfg
         return tmp_path
 

@@ -11,6 +11,8 @@ dependencies = [
     "boto3",
     "typer",
     "tqdm",
+    "mlflow==3.0.*",
+    "sagemaker-mlflow",
 ]
 
 [project.scripts]
@@ -35,4 +37,7 @@ packages = ["src/qshield"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["docker: builds and runs the CPU container image; skipped unless --run-docker"]
+markers = [
+    "docker: builds and runs the CPU container image; skipped unless --run-docker",
+    "mlflow: MLflow tracking tests against a local file store; deselect with -m \"not mlflow\"",
+]

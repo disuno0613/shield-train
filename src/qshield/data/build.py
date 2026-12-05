@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import random
 import re
 import subprocess
@@ -30,6 +31,8 @@ from typing import Any, Callable
 
 import yaml
 
+from qshield import tracking
+from qshield.aws.settings import AwsSettings
 from qshield.data import llm_gen
 from qshield.data.filters import has_unannotated_pattern
 from qshield.data.llm_cache import CachingClient
@@ -67,6 +70,10 @@ MAX_ATTEMPTS_PER_MENTION = 50
 LLM_LANGS: tuple[str, ...] = ("kk", "ru", "en", "mixed")
 
 _LLM_MISSING_MODEL = "set llm.model_id (eu.anthropic.* Sonnet inference profile)"
+# GenerateStats counters for rows that were not kept.
+_LLM_DROP_FIELDS = ("bad_json", "missing_values", "overlap", "misaligned")
+DATASET_EXPERIMENT = "qshield-datasets"
+logger = logging.getLogger(__name__)
 _SLOT_TYPE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*:([a-z_]+)")
 
 
@@ -404,8 +411,40 @@ def _render_readme(stats: dict[str, Any]) -> str:
 
 # Orchestration
 
-def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path:
-    """Build ``<out_root>/<version>/`` and return that directory."""
+def _log_run(cfg: BuildConfig, out_dir: Path, stats: dict[str, Any], settings: AwsSettings | None) -> None:
+    """Log the finished build as one MLflow run. Never raises: the dataset is already on disk."""
+    uri = tracking.tracking_uri(settings)
+    if uri is None:
+        return
+    try:
+        with tracking.start_run(
+            DATASET_EXPERIMENT,
+            f"dataset-{cfg.version}",
+            params={"version": cfg.version, "seed": cfg.seed, "mix_total": stats["splits"]["train"]["examples"]},
+            tags={"dataset_version": cfg.version},
+            uri=uri,
+        ) as run:
+            metrics: dict[str, float] = {f"{name}_examples": s["examples"] for name, s in stats["splits"].items()}
+            for split in ("train", "test"):
+                gen = stats["llm"].get(split)
+                if gen:
+                    metrics[f"llm_{split}_drops"] = sum(gen[field] for field in _LLM_DROP_FIELDS)
+                    metrics[f"llm_{split}_errors"] = gen["llm_errors"]
+            cache = stats["llm"].get("cache")
+            if cache:
+                metrics["llm_cache_hits"] = cache["hits"]
+                metrics["llm_cache_misses"] = cache["misses"]
+            run.log_metrics(metrics)
+            run.log_artifact(out_dir / "stats.json")
+    except Exception as exc:  # noqa: BLE001 - any tracking failure must not lose the built dataset
+        logger.warning("MLflow logging failed; the dataset in %s is complete: %s", out_dir, exc)
+
+
+def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None, *, settings: AwsSettings | None = None) -> Path:
+    """Build ``<out_root>/<version>/`` and return that directory.
+
+    The build is logged as an MLflow run when ``tracking.tracking_uri(settings)`` is set. ``settings`` is optional.
+    """
     client: LLMClient | None = None
     caching: CachingClient | None = None
     if cfg.llm.enabled:
@@ -540,4 +579,5 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
     stats_path = out_dir / "stats.json"
     stats_path.write_text(json.dumps(stats, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
     (out_dir / "README.md").write_text(_render_readme(stats), encoding="utf-8")
+    _log_run(cfg, out_dir, stats, settings)
     return out_dir
