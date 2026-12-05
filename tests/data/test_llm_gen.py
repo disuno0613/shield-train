@@ -1,0 +1,178 @@
+import inspect
+import random
+from pathlib import Path
+
+import pytest
+from botocore.exceptions import ClientError
+
+from qshield.data.llm_gen import (
+    BedrockClient,
+    PromptSpec,
+    build_request,
+    generate,
+    make_specs,
+    recover_spans,
+)
+from qshield.data.synth.values import ValueFactory, ValuePools
+from qshield.labels import ALL_LABELS
+
+RES = Path(__file__).resolve().parents[2] / "resources"
+
+
+class Fake:
+    def __init__(self, out):
+        self.out = out
+        self.calls = []
+
+    def complete(self, system, user):
+        self.calls.append((system, user))
+        return self.out
+
+
+def test_recover_all_occurrences_and_specials():
+    text = "Позвоните +7 (701) 123-45-67, повторяю: +7 (701) 123-45-67"
+    spans = recover_spans(text, [("NUM_ID", "+7 (701) 123-45-67")])
+    assert len(spans) == 2 and all(text[s.start:s.end] == "+7 (701) 123-45-67" for s in spans)
+
+
+def test_altered_value_dropped():
+    assert recover_spans("Мой ИИН 990621412497", [("NUM_ID","99 06 21 412 497")]) is None
+
+
+def test_generate_skips_bad_json():
+    spec = PromptSpec("ru","chat","hr",[("PERSON","Айгерим Сапарова")])
+    good = list(generate(Fake('{"text": "Напиши письмо для Айгерим Сапарова"}'), [spec], random.Random(0)))
+    bad = list(generate(Fake("not json"), [spec], random.Random(0)))
+    assert len(good) == 1 and good[0].source == "llm" and bad == []
+
+
+def test_overlap_longer_value_wins():
+    text = "Айгерим Сапарова и Айгерим"
+    spans = recover_spans(text, [("PERSON", "Айгерим"), ("PERSON", "Айгерим Сапарова")])
+    assert [text[s.start:s.end] for s in spans] == ["Айгерим Сапарова", "Айгерим"]
+    assert spans[1].start == text.rindex("Айгерим")
+
+
+def test_unlabelled_value_is_found_but_not_labelled():
+    text = "Почта mail@x.kz, ИИН 990621412497"
+    spans = recover_spans(text, [(None, "mail@x.kz"), ("NUM_ID", "990621412497")])
+    assert [(text[s.start:s.end], s.label) for s in spans] == [("990621412497", "NUM_ID")]
+
+
+def test_missing_unlabelled_value_returns_none():
+    assert recover_spans("Почта other@x.kz", [(None, "mail@x.kz")]) is None
+
+
+def test_generate_counts_skips():
+    misaligned = PromptSpec("ru", "chat", "hr", [("NUM_ID", "456")])
+    missing = PromptSpec("ru", "chat", "hr", [("PERSON", "Айгерим")])
+    bad = PromptSpec("ru", "chat", "hr", [("PERSON", "Айгерим")])
+    fake = Fake('{"text": "Номер 123456789"}')
+    assert list(generate(fake, [misaligned], random.Random(0))) == []
+    assert generate.stats.misaligned == 1 and generate.stats.kept == 0
+    fake.out = '{"text": "Без имени"}'
+    assert list(generate(fake, [missing], random.Random(0))) == []
+    assert generate.stats.missing_values == 1
+    fake.out = "not json"
+    assert list(generate(fake, [bad], random.Random(0))) == []
+    assert generate.stats.bad_json == 1
+
+
+def test_generate_strips_code_fences():
+    spec = PromptSpec("en", "chat", "travel", [("PERSON", "Aigerim Saparova")])
+    out = '```json\n{"text": "Book for Aigerim Saparova"}\n```'
+    examples = list(generate(Fake(out), [spec], random.Random(0)))
+    assert len(examples) == 1 and examples[0].spans[0].label == "PERSON"
+
+
+def test_build_request_includes_every_value_verbatim():
+    spec = PromptSpec("kk", "email", "bank", [("NUM_ID", "KZ12 3456 7890"), (None, "a.b@mail.ru")])
+    system, user = build_request(spec)
+    assert "KZ12 3456 7890" in user and "a.b@mail.ru" in user
+    assert "email" in user and "bank" in user and '{"text"' in system + user
+
+
+def test_bedrock_model_id_has_no_default():
+    assert inspect.signature(BedrockClient).parameters["model_id"].default is inspect.Parameter.empty
+
+
+class FakeRuntime:
+    def __init__(self, failures, code="ThrottlingException"):
+        self.failures = failures
+        self.code = code
+        self.calls = []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        if len(self.calls) <= self.failures:
+            raise ClientError({"Error": {"Code": self.code, "Message": "x"}}, "Converse")
+        return {"output": {"message": {"content": [{"text": '{"text": "ok"}'}]}}}
+
+
+def test_bedrock_backoff_on_throttling():
+    runtime, sleeps = FakeRuntime(2), []
+    client = BedrockClient(model_id="test-model", region="eu-central-1", client=runtime, sleep=sleeps.append)
+    assert client.complete("sys", "usr") == '{"text": "ok"}'
+    assert sleeps == [1.0, 2.0]
+    assert runtime.calls[0]["modelId"] == "test-model"
+    assert runtime.calls[0]["messages"][0]["content"][0]["text"] == "usr"
+
+
+def test_bedrock_gives_up_after_max_retries():
+    runtime, sleeps = FakeRuntime(10), []
+    client = BedrockClient("m", "eu-central-1", client=runtime, sleep=sleeps.append, max_retries=3)
+    with pytest.raises(ClientError):
+        client.complete("sys", "usr")
+    assert len(runtime.calls) == 4 and len(sleeps) == 3
+
+
+def test_bedrock_other_errors_propagate_without_retry():
+    runtime, sleeps = FakeRuntime(1, code="AccessDeniedException"), []
+    client = BedrockClient("m", "eu-central-1", client=runtime, sleep=sleeps.append)
+    with pytest.raises(ClientError):
+        client.complete("sys", "usr")
+    assert len(runtime.calls) == 1 and sleeps == []
+
+
+@pytest.fixture(scope="module")
+def factory_pools():
+    return ValuePools.load(RES, "train")
+
+
+def _specs(pools, seed, n=200):
+    factory = ValueFactory(pools, random.Random(seed))
+    return make_specs(factory, n, ["kk", "ru", "en", "mixed"], ["chat", "email"], ["hr", "bank"],
+                      random.Random(seed + 1))
+
+
+def test_make_specs_is_deterministic(factory_pools):
+    assert _specs(factory_pools, 7) == _specs(factory_pools, 7)
+
+
+def test_make_specs_negatives_have_no_labels_and_positives_have_one(factory_pools):
+    specs = _specs(factory_pools, 3)
+    assert any(s.hard_negative for s in specs) and any(not s.hard_negative for s in specs)
+    for spec in specs:
+        labels = {label for label, _ in spec.values}
+        assert labels <= ALL_LABELS | {None}
+        if spec.hard_negative:
+            assert labels == {None}
+        else:
+            assert labels - {None}
+
+
+def test_make_specs_contract_values_carry_keyword(factory_pools):
+    keywords = ("договор", "келісімшарт", "contract")
+    checked = 0
+    for spec in _specs(factory_pools, 11, n=400):
+        for label, value in spec.values:
+            if label == "CONTRACT_ID":
+                checked += 1
+                assert value.lower().startswith(keywords), value
+    assert checked > 0
+
+
+def test_make_specs_rejects_empty_lists(factory_pools):
+    factory = ValueFactory(factory_pools, random.Random(0))
+    with pytest.raises(ValueError):
+        make_specs(factory, 5, [], ["chat"], ["hr"], random.Random(0))

@@ -1,0 +1,307 @@
+"""LLM-written realistic prompts, labelled from the values we asked the model to include.
+
+The model writes one user message that contains every supplied value verbatim. Spans are then
+recovered by literal search over the returned text, so labels come from the values we supplied and
+never from the model's own output. A value the model altered is dropped, not labelled.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import re
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import boto3
+from botocore.exceptions import ClientError
+
+from qshield.data.schema import Example, Span
+from qshield.data.synth.templates import SLOT_LABELS
+from qshield.data.synth.values import ValueFactory
+from qshield.labels import SOURCE_ANNOTATED
+from qshield.text.script import detect_script
+from qshield.text.tokenize import SpanAlignmentError, make_example
+
+_LANG_NAMES = {
+    "kk": "Kazakh",
+    "ru": "Russian",
+    "en": "English",
+    "mixed": "a natural mix of Kazakh, Russian and English",
+}
+
+_SYSTEM = (
+    "You write realistic messages that people send to an AI assistant, for testing a privacy filter. "
+    'Reply with a single JSON object of the form {"text": "..."} and nothing else.'
+)
+
+# Slot kinds that are never labelled (SLOT_LABELS maps them to None). Negatives carry no entity.
+_NEGATIVE_KINDS = ("bad_iin", "year", "quantity", "percent", "job", "version", "city")
+_POSITIVE_KINDS = (
+    "person", "org", "address", "date", "financial", "contract", "project", "iin", "bin",
+    "phone", "iban", "card", "id_card", "passport", "account", "email",
+)
+
+_CONTRACT_KEYWORD = {"kk": "келісімшарт", "ru": "договор", "en": "contract"}
+
+
+class LLMClient(Protocol):
+    def complete(self, system: str, user: str) -> str: ...
+
+
+@dataclass
+class PromptSpec:
+    """What to ask the model for. ``values`` are (label, value) pairs; label is None for email and negatives."""
+
+    lang: str
+    style: str
+    topic: str
+    values: list[tuple[str | None, str]]
+    hard_negative: bool = field(default=False)
+
+
+@dataclass
+class GenerateStats:
+    kept: int = 0
+    bad_json: int = 0
+    missing_values: int = 0
+    misaligned: int = 0
+
+
+def build_request(spec: PromptSpec) -> tuple[str, str]:
+    """Return the (system, user) prompt asking for one message that contains every value verbatim."""
+    values = json.dumps([value for _, value in spec.values], ensure_ascii=False)
+    user = (
+        "Write one realistic message that a user would send to an AI assistant.\n"
+        f"Language: {_LANG_NAMES[spec.lang]}. Style: {spec.style}. Topic: {spec.topic}.\n"
+        f"The message must include each of these values at least once, exactly as written, "
+        f"character for character: {values}\n"
+        "Do not translate, abbreviate, reformat or add punctuation inside the values. Do not explain anything.\n"
+        'Return only JSON: {"text": "<the message>"}'
+    )
+    return _SYSTEM, user
+
+
+def recover_spans(text: str, values: list[tuple[str | None, str]]) -> list[Span] | None:
+    """Find every occurrence of every value in ``text`` and return the labelled spans.
+
+    Returns None if any value does not occur. Overlapping occurrences are resolved in favour of the
+    longer value, then the earlier value in the list. Values with label None must occur but produce
+    no span.
+    """
+    candidates: list[tuple[int, int, int, str | None]] = []
+    for order, (label, value) in enumerate(values):
+        if not value:
+            return None
+        found = [m.span() for m in re.finditer(re.escape(value), text)]
+        if not found:
+            return None
+        candidates.extend((start, end, order, label) for start, end in found)
+
+    candidates.sort(key=lambda c: (-(c[1] - c[0]), c[2], c[0]))
+    accepted: list[tuple[int, int, str | None]] = []
+    for start, end, _, label in candidates:
+        if any(start < a_end and a_start < end for a_start, a_end, _ in accepted):
+            continue
+        accepted.append((start, end, label))
+    return sorted(
+        (Span(start, end, label) for start, end, label in accepted if label is not None),
+        key=lambda sp: (sp.start, sp.end),
+    )
+
+
+def _parse_text(raw: str) -> str | None:
+    """Return the ``text`` field of the model's JSON reply, or None if it is not that JSON."""
+    body = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.DOTALL)
+    if fenced:
+        body = fenced.group(1)
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str):
+        return None
+    return data["text"]
+
+
+def _generate(
+    client: LLMClient, specs: list[PromptSpec], source: str, stats: GenerateStats
+) -> Iterator[Example]:
+    for index, spec in enumerate(specs):
+        system, user = build_request(spec)
+        text = _parse_text(client.complete(system, user))
+        if text is None:
+            stats.bad_json += 1
+            continue
+        spans = recover_spans(text, spec.values)
+        if spans is None:
+            stats.missing_values += 1
+            continue
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+        try:
+            example = make_example(
+                text,
+                spans,
+                id=f"{source}-{index}-{digest}",
+                lang=spec.lang,
+                script=detect_script(text),
+                source=source,
+                is_synthetic=True,
+                is_augmented=False,
+                annotated_labels=SOURCE_ANNOTATED[source],
+                is_hard_negative=spec.hard_negative,
+            )
+        except SpanAlignmentError:
+            stats.misaligned += 1
+            continue
+        stats.kept += 1
+        yield example
+
+
+def generate(
+    client: LLMClient, specs: list[PromptSpec], rng: random.Random, *, source: str = "llm"
+) -> Iterator[Example]:
+    """Yield one example per spec whose reply parses and whose values all survive.
+
+    Skipped specs are counted in ``generate.stats`` (a ``GenerateStats``) for the most recent call.
+    ``rng`` is accepted for the generator interface; the model's sampling is not seedable through
+    ``LLMClient``, so this function draws no random numbers of its own.
+    """
+    stats = GenerateStats()
+    generate.stats = stats  # type: ignore[attr-defined]
+    return _generate(client, specs, source, stats)
+
+
+def _contract(factory: ValueFactory, lang: str) -> str:
+    # R22: the value carries its document keyword so the recovered span covers keyword and number.
+    value = factory.contract_id(lang)
+    if value.startswith("No."):
+        return f"{_CONTRACT_KEYWORD['en']} {value}"
+    keyword = _CONTRACT_KEYWORD["kk"] if lang == "kk" else _CONTRACT_KEYWORD["ru"]
+    return f"{keyword} {value}"
+
+
+_MAKERS: dict[str, Callable[[ValueFactory, str], str]] = {
+    "org": lambda f, lang: f.org(lang),
+    "address": lambda f, lang: f.address(lang),
+    "date": lambda f, lang: f.date(lang),
+    "financial": lambda f, lang: f.financial(lang),
+    "contract": _contract,
+    "project": lambda f, lang: f.project(),
+    "iin": lambda f, lang: f.iin(),
+    "bin": lambda f, lang: f.bin(),
+    "phone": lambda f, lang: f.phone(),
+    "iban": lambda f, lang: f.iban(),
+    "card": lambda f, lang: f.card(),
+    "id_card": lambda f, lang: f.id_card(),
+    "passport": lambda f, lang: f.passport(),
+    "account": lambda f, lang: f.account(),
+    "bad_iin": lambda f, lang: f.bad_iin(),
+    "year": lambda f, lang: f.year(),
+    "quantity": lambda f, lang: f.quantity(lang),
+    "percent": lambda f, lang: f.percent(),
+    "job": lambda f, lang: f.job_title(lang),
+    "version": lambda f, lang: f.version(),
+    "city": lambda f, lang: f.city(),
+}
+
+
+def _script_for(lang: str, factory: ValueFactory) -> str:
+    if lang == "en":
+        return "latn"
+    return factory.rng.choice(("cyrl", "cyrl", "cyrl", "latn"))
+
+
+def _spec_values(factory: ValueFactory, lang: str, kinds: list[str]) -> list[tuple[str | None, str]]:
+    values: list[tuple[str | None, str]] = []
+    person: str | None = None
+    for kind in kinds:
+        if kind == "person":
+            person = factory.person(lang, _script_for(lang, factory))
+            value = person
+        elif kind == "email":
+            # Email uses the person already in the prompt, or a fresh one that is not listed.
+            owner = person if person is not None else factory.person(lang, _script_for(lang, factory))
+            value = factory.email(owner)
+        else:
+            value = _MAKERS[kind](factory, lang)
+        values.append((SLOT_LABELS[kind], value))
+    return values
+
+
+def make_specs(
+    factory: ValueFactory,
+    n: int,
+    langs: list[str],
+    styles: list[str],
+    topics: list[str],
+    rng: random.Random,
+    negative_share: float = 0.2,
+) -> list[PromptSpec]:
+    """Draw ``n`` prompt specs. A ``negative_share`` fraction carry only unlabelled values."""
+    if not (langs and styles and topics):
+        raise ValueError("langs, styles and topics must be non-empty")
+    specs: list[PromptSpec] = []
+    for _ in range(n):
+        lang = rng.choice(langs)
+        style = rng.choice(styles)
+        topic = rng.choice(topics)
+        if rng.random() < negative_share:
+            kinds = rng.sample(_NEGATIVE_KINDS, rng.randint(1, 2))
+            specs.append(PromptSpec(lang, style, topic, _spec_values(factory, lang, kinds), hard_negative=True))
+            continue
+        kinds = rng.sample(_POSITIVE_KINDS, rng.randint(1, 4))
+        if all(SLOT_LABELS[kind] is None for kind in kinds):
+            kinds.append("person")
+        specs.append(PromptSpec(lang, style, topic, _spec_values(factory, lang, kinds)))
+    return specs
+
+
+class BedrockClient:
+    """``LLMClient`` backed by Bedrock ``converse``. Retries ``ThrottlingException`` with exponential backoff.
+
+    ``model_id`` has no default and is never hardcoded here. ``client`` and ``sleep`` are injectable
+    for tests.
+    """
+
+    def __init__(
+        self,
+        model_id: str,
+        region: str,
+        *,
+        client: Any | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        max_retries: int = 5,
+        base_delay: float = 1.0,
+        max_tokens: int = 1024,
+    ) -> None:
+        self.model_id = model_id
+        self._client = client if client is not None else boto3.client("bedrock-runtime", region_name=region)
+        self._sleep = sleep
+        self.max_retries = max_retries
+        self.base_delay = base_delay
+        self.max_tokens = max_tokens
+
+    def complete(self, system: str, user: str) -> str:
+        request = {
+            "modelId": self.model_id,
+            "system": [{"text": system}],
+            "messages": [{"role": "user", "content": [{"text": user}]}],
+            "inferenceConfig": {"maxTokens": self.max_tokens},
+        }
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = self._client.converse(**request)
+            except ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code")
+                if code != "ThrottlingException" or attempt == self.max_retries:
+                    raise
+                self._sleep(self.base_delay * 2**attempt)
+                continue
+            content = response["output"]["message"]["content"]
+            return "".join(block["text"] for block in content if "text" in block)
+        raise AssertionError("unreachable")
