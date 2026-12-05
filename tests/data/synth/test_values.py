@@ -112,5 +112,6 @@ def test_kk_name_lists_exclude_non_names():
 
 def test_codenames_exclude_public_brands():
     p = _pools()
-    removed = {"Kaspi-2", "Marvel-1", "Samruk", "Galaxy-8", "Mustang", "Orion", "Mercury", "Vega"}
+    removed = {"Kaspi-2", "Marvel-1", "Samruk", "Galaxy-8", "Mustang", "Orion", "Mercury", "Vega",
+               "Ridgeline", "Сарышаған", "Қорғалжын"}
     assert not set(p.codenames) & removed
