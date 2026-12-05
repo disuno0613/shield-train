@@ -21,6 +21,10 @@ dev = [
     "moto[cloudformation,ecr,s3,sagemaker,secretsmanager,sts]>=5.2.6",
     "pytest",
 ]
+infra = [
+    "aws-cdk-lib>=2.170",
+    "constructs>=10",
+]
 
 [build-system]
 requires = ["hatchling"]

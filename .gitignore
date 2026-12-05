@@ -5,3 +5,4 @@ __pycache__/
 /data/
 configs/aws.local.yaml
 .env
+infra/cdk.out/
