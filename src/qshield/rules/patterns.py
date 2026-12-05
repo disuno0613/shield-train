@@ -100,7 +100,7 @@ def classify_number(raw: str, context: str = "") -> tuple[NumberType, dict]:
         if has_phone_kw or _is_known_prefix(norm):
             return "PHONE", {}
     elif _GENERIC_PHONE.fullmatch(norm):
-        if raw.lstrip().startswith("+") or has_phone_kw:
+        if norm.startswith("+") or has_phone_kw:
             return "PHONE", {}
 
     if has_keyword(context, "doc") and _DOC_NUMBER.fullmatch(norm):

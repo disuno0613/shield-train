@@ -11,6 +11,8 @@ from qshield.rules.validators import make_bin
     ("87 781 278 397", "", "PHONE"),           # notebook example: 8 + operator 778 + 7 digits
     ("8 777 123 45 67", "", "PHONE"),
     ("+7 (701) 123-45-67", "", "PHONE"),
+    ("(+7 701 123 45 67)", "", "PHONE"),        # leading punctuation before the '+' still counts as a plus
+    ("-+77011234567", "", "PHONE"),
     ("+7 727 250 00 00", "", "PHONE"),
     ("+44 20 7946 0958", "", "PHONE"),
     ("4111 1111 1111 1111", "", "CARD"),
