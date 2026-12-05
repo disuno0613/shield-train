@@ -1,0 +1,249 @@
+"""S3 dataset store and raw-data sync, tested against moto. No real AWS."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from qshield.aws.settings import AwsSettings
+
+BUCKET = "qshield-test-bucket"
+REGION = "eu-central-1"
+
+
+@pytest.fixture
+def settings():
+    return AwsSettings(region=REGION, bucket=BUCKET, profile=None)
+
+
+@pytest.fixture
+def aws():
+    with mock_aws():
+        s3 = boto3.client("s3", region_name=REGION)
+        s3.create_bucket(
+            Bucket=BUCKET,
+            CreateBucketConfiguration={"LocationConstraint": REGION},
+        )
+        yield s3
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def make_dataset(root: Path, *, nested: bool = False) -> Path:
+    """A tiny fake dataset with a valid stats.json listing every file it holds."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "train.jsonl").write_text('{"text": "a"}\n', encoding="utf-8")
+    (root / "dev.jsonl").write_text('{"text": "b"}\n', encoding="utf-8")
+    listed = ["train.jsonl", "dev.jsonl"]
+    if nested:
+        (root / "sub").mkdir(exist_ok=True)
+        (root / "sub" / "extra.jsonl").write_text('{"text": "c"}\n', encoding="utf-8")
+        listed.append("sub/extra.jsonl")
+    (root / "README.md").write_text("# card\n", encoding="utf-8")
+    stats = {
+        "version": root.name,
+        "files": {name: {"rows": 1, "sha256": _sha(root / name)} for name in listed},
+    }
+    (root / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
+    return root
+
+
+def keys(s3, prefix: str = "") -> set[str]:
+    out: set[str] = set()
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix):
+        out.update(obj["Key"] for obj in page.get("Contents", []))
+    return out
+
+
+def test_push_then_list_and_pull_roundtrip(tmp_path, settings, aws):
+    from qshield.aws.storage import (
+        dataset_uri,
+        list_datasets,
+        pull_dataset,
+        push_dataset,
+    )
+
+    src = make_dataset(tmp_path / "v1")
+
+    uri = push_dataset(src, settings, "v1")
+
+    assert uri == f"s3://{BUCKET}/datasets/qshield-ner/v1/"
+    assert list_datasets(settings) == ["v1"]
+    dest = pull_dataset(settings, "v1", tmp_path / "pulled")
+    assert (dest / "train.jsonl").read_bytes() == (src / "train.jsonl").read_bytes()
+    assert (dest / "stats.json").read_bytes() == (src / "stats.json").read_bytes()
+    assert dataset_uri(settings, "v1") == uri
+
+
+def test_push_refuses_existing_version(tmp_path, settings, aws):
+    from qshield.aws.storage import VersionExistsError, push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+    push_dataset(d, settings, "v1")
+    before = keys(aws)
+
+    with pytest.raises(VersionExistsError):
+        push_dataset(d, settings, "v1")
+
+    assert keys(aws) == before
+
+
+def test_push_rejects_tampered_file(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+    (d / "train.jsonl").write_text('{"text": "edited"}\n', encoding="utf-8")
+
+    with pytest.raises(ManifestError):
+        push_dataset(d, settings, "v1")
+
+    assert keys(aws) == set()
+
+
+def test_push_refuses_extra_unlisted_file(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+    (d / "secrets.txt").write_text("not part of the dataset", encoding="utf-8")
+
+    with pytest.raises(ManifestError):
+        push_dataset(d, settings, "v1")
+
+    assert keys(aws) == set()
+
+
+def test_push_accepts_unlabeled_and_uploads_stats_last(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+    (d / "unlabeled.jsonl").write_text('{"text": "u"}\n', encoding="utf-8")
+    order: list[str] = []
+    aws.meta.events.register(
+        "before-parameter-build.s3.PutObject",
+        lambda params, **_: order.append(params["Key"]),
+    )
+
+    push_dataset(d, settings, "v1", s3=aws)
+
+    assert order[-1] == "datasets/qshield-ner/v1/stats.json"
+    assert "datasets/qshield-ner/v1/unlabeled.jsonl" in order
+
+
+def test_keys_are_posix_on_windows_paths(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset
+
+    d = make_dataset(tmp_path / "v1", nested=True)
+
+    push_dataset(d, settings, "v1")
+
+    found = keys(aws, "datasets/qshield-ner/v1/")
+    assert "datasets/qshield-ner/v1/sub/extra.jsonl" in found
+    assert all("\\" not in key for key in found)
+
+
+def test_incomplete_version_not_listed(tmp_path, settings, aws):
+    from qshield.aws.storage import list_datasets, push_dataset
+
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v0/train.jsonl", Body=b"partial")
+    d = make_dataset(tmp_path / "v1")
+    push_dataset(d, settings, "v1")
+
+    assert list_datasets(settings) == ["v1"]
+
+
+@pytest.mark.parametrize("version", ["../escape", "", "a/b", ".hidden", "-lead", "x" * 65])
+def test_bad_version_is_rejected(tmp_path, settings, aws, version):
+    from qshield.aws.storage import push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+
+    with pytest.raises(ValueError):
+        push_dataset(d, settings, version)
+
+    assert keys(aws) == set()
+
+
+def test_raw_push_skips_unchanged(tmp_path, settings, aws):
+    from qshield.aws.storage import push_raw
+
+    raw = tmp_path / "raw"
+    (raw / "conll").mkdir(parents=True)
+    (raw / "conll" / "a.txt").write_text("alpha", encoding="utf-8")
+    (raw / "b.txt").write_text("beta", encoding="utf-8")
+    puts: list[str] = []
+    aws.meta.events.register(
+        "before-parameter-build.s3.PutObject",
+        lambda params, **_: puts.append(params["Key"]),
+    )
+
+    first = push_raw(raw, settings, s3=aws)
+    assert len(puts) == 2 and len(first.transferred) == 2
+
+    puts.clear()
+    second = push_raw(raw, settings, s3=aws)
+    assert puts == []
+    assert second.transferred == [] and len(second.skipped) == 2
+
+
+def test_raw_pull_downloads_then_skips(tmp_path, settings, aws):
+    from qshield.aws.storage import pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    (raw / "conll").mkdir(parents=True)
+    (raw / "conll" / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings)
+
+    dest = tmp_path / "pulled"
+    first = pull_raw(settings, dest)
+    assert (dest / "conll" / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert len(first.transferred) == 1
+
+    second = pull_raw(settings, dest)
+    assert second.transferred == [] and len(second.skipped) == 1
+
+
+def test_cli_version_exists_is_one_error_line(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from qshield import cli
+    from qshield.aws.storage import VersionExistsError
+
+    def fake_push(*args, **kwargs):
+        raise VersionExistsError("dataset version v1 already exists; versions are immutable")
+
+    monkeypatch.setattr(cli, "push_dataset", fake_push)
+    monkeypatch.setattr(
+        cli.AwsSettings,
+        "load",
+        lambda *a, **k: AwsSettings(region=REGION, bucket=BUCKET),
+    )
+
+    result = CliRunner().invoke(cli.app, ["dataset", "push", "v1", "--from", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert result.output.startswith("error: dataset version v1 already exists")
+    assert "Traceback" not in result.output
+    assert len(result.output.strip().splitlines()) == 1
+
+
+def test_cli_bad_version_is_one_error_line(monkeypatch, tmp_path):
+    from typer.testing import CliRunner
+
+    from qshield import cli
+
+    monkeypatch.setattr(
+        cli.AwsSettings,
+        "load",
+        lambda *a, **k: AwsSettings(region=REGION, bucket=BUCKET),
+    )
+
+    result = CliRunner().invoke(cli.app, ["dataset", "push", "../escape", "--from", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert result.output.startswith("error: invalid dataset version")
+    assert len(result.output.strip().splitlines()) == 1

@@ -1,5 +1,5 @@
 """Command-line entry points: ``qshield build-dataset``, ``build-unlabeled``, ``check-rules``,
-``fetch`` and ``aws sync-outputs``."""
+``fetch``, ``aws sync-outputs``, ``dataset`` and ``raw``."""
 
 from __future__ import annotations
 
@@ -7,12 +7,22 @@ import dataclasses
 import os
 import random
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from botocore.exceptions import BotoCoreError, ClientError
 
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
+from qshield.aws.storage import (
+    ManifestError,
+    VersionExistsError,
+    list_datasets,
+    pull_dataset,
+    pull_raw,
+    push_dataset,
+    push_raw,
+)
 from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
 from qshield.data.schema import read_jsonl, text_hash
@@ -22,6 +32,20 @@ from qshield.rules.engine import apply_rules
 app = typer.Typer(help="QShield multilingual PII NER data tooling.", no_args_is_help=True)
 aws_app = typer.Typer(help="AWS MLOps helpers.", no_args_is_help=True)
 app.add_typer(aws_app, name="aws")
+dataset_app = typer.Typer(help="Immutable dataset versions in S3.", no_args_is_help=True)
+app.add_typer(dataset_app, name="dataset")
+raw_app = typer.Typer(help="Raw-data sync with S3.", no_args_is_help=True)
+app.add_typer(raw_app, name="raw")
+
+# Failures that are reported as one ``error:`` line with exit code 1, never as a traceback.
+_CLI_ERRORS = (
+    VersionExistsError,
+    ManifestError,
+    SettingsError,
+    ClientError,
+    BotoCoreError,
+    ValueError,
+)
 
 
 @app.command("build-dataset")
@@ -105,6 +129,70 @@ def sync_outputs_cmd(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"wrote {local_path} for stack {settings.stack_name}")
+
+
+def _fail(exc: Exception) -> NoReturn:
+    typer.echo(f"error: {exc}", err=True)
+    raise typer.Exit(1) from None
+
+
+@dataset_app.command("push")
+def dataset_push(
+    version: str,
+    from_dir: Path | None = typer.Option(None, "--from", help="Local dataset dir (default data/VERSION)."),
+) -> None:
+    """Upload the dataset VERSION to S3. Existing versions are refused."""
+    src = from_dir or Path("data") / version
+    try:
+        uri = push_dataset(src, AwsSettings.load(), version)
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"pushed {version} to {uri}")
+
+
+@dataset_app.command("pull")
+def dataset_pull(
+    version: str,
+    to: Path | None = typer.Option(None, "--to", help="Local destination (default data/VERSION)."),
+) -> None:
+    """Download the dataset VERSION from S3 and verify it."""
+    dest = to or Path("data") / version
+    try:
+        out = pull_dataset(AwsSettings.load(), version, dest)
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"pulled {version} to {out}")
+
+
+@dataset_app.command("list")
+def dataset_list() -> None:
+    """List the complete dataset versions in S3."""
+    try:
+        versions = list_datasets(AwsSettings.load())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    for version in versions:
+        typer.echo(version)
+
+
+@raw_app.command("push")
+def raw_push() -> None:
+    """Sync data/raw to S3, skipping files whose sha256 already matches."""
+    try:
+        report = push_raw(Path("data/raw"), AwsSettings.load())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"raw push: {len(report.transferred)} uploaded, {len(report.skipped)} unchanged")
+
+
+@raw_app.command("pull")
+def raw_pull() -> None:
+    """Sync S3 raw data to data/raw, skipping files whose sha256 already matches."""
+    try:
+        report = pull_raw(AwsSettings.load(), Path("data/raw"))
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"raw pull: {len(report.transferred)} downloaded, {len(report.skipped)} unchanged")
 
 
 def _load_dotenv(path: Path) -> None:

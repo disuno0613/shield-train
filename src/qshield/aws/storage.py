@@ -1,0 +1,233 @@
+"""Immutable S3 dataset versions and the raw-data sync.
+
+Dataset versions live at ``s3://<bucket>/<dataset_prefix>/<version>/``. ``stats.json`` is uploaded last, so its
+presence marks a version complete. ``list_datasets`` only reports versions that have it. A version that exists
+is never overwritten. Raw data is synced by size and by the ``sha256`` object metadata.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from botocore.exceptions import ClientError
+
+from qshield.aws.settings import AwsSettings, SettingsError
+
+STATS_NAME = "stats.json"
+CARD_NAME = "README.md"
+OPTIONAL_NAME = "unlabeled.jsonl"
+_EXTRA_ALLOWED = {STATS_NAME, CARD_NAME, OPTIONAL_NAME}
+_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_NOT_FOUND = {"404", "NoSuchKey", "NotFound"}
+
+
+class VersionExistsError(RuntimeError):
+    """Raised when a dataset version already exists in S3. Versions are immutable."""
+
+
+class ManifestError(RuntimeError):
+    """Raised when local or remote files do not match the sha256 values in ``stats.json``."""
+
+
+@dataclass
+class SyncReport:
+    transferred: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+
+def _bucket(s: AwsSettings) -> str:
+    if not s.bucket:
+        raise SettingsError("bucket is not set: run qshield aws sync-outputs")
+    return s.bucket
+
+
+def _check_version(version: str) -> None:
+    if not _VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid dataset version {version!r}: use letters, digits, '.', '_' or '-'")
+
+
+def _client(s: AwsSettings, s3: Any) -> Any:
+    return s3 if s3 is not None else s.session().client("s3")
+
+
+def _version_prefix(s: AwsSettings, version: str) -> str:
+    return f"{s.dataset_prefix}/{version}/"
+
+
+def _safe_rel(rel: str) -> PurePosixPath:
+    """A relative POSIX path with no empty, '.' or '..' parts and no backslashes."""
+    if not rel or "\\" in rel or rel.startswith("/"):
+        raise ManifestError(f"unsafe file name {rel!r}")
+    path = PurePosixPath(rel)
+    if any(part in ("", ".", "..") for part in path.parts):
+        raise ManifestError(f"unsafe file name {rel!r}")
+    return path
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_not_found(exc: ClientError) -> bool:
+    return exc.response.get("Error", {}).get("Code") in _NOT_FOUND
+
+
+def dataset_uri(s: AwsSettings, version: str) -> str:
+    _check_version(version)
+    return f"s3://{_bucket(s)}/{_version_prefix(s, version)}"
+
+
+def version_exists(s: AwsSettings, version: str, s3: Any = None) -> bool:
+    _check_version(version)
+    resp = _client(s, s3).list_objects_v2(Bucket=_bucket(s), Prefix=_version_prefix(s, version), MaxKeys=1)
+    return resp.get("KeyCount", 0) > 0
+
+
+def _read_manifest(local_dir: Path) -> dict[str, dict[str, Any]]:
+    """The ``files`` mapping of the local ``stats.json``, after checking each listed file."""
+    stats_path = local_dir / STATS_NAME
+    if not stats_path.is_file():
+        raise ManifestError(f"{local_dir} has no {STATS_NAME}")
+    try:
+        stats = json.loads(stats_path.read_text(encoding="utf-8"))
+        files = stats["files"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ManifestError(f"{stats_path} has no usable 'files' mapping: {type(exc).__name__}") from None
+    if not isinstance(files, dict) or not files:
+        raise ManifestError(f"{stats_path} lists no files")
+
+    for rel, info in files.items():
+        _safe_rel(rel)
+        path = local_dir / rel
+        if not path.is_file():
+            raise ManifestError(f"listed file {rel} is missing from {local_dir}")
+        if _sha256(path) != info.get("sha256"):
+            raise ManifestError(f"sha256 mismatch for {rel}: local file differs from {STATS_NAME}")
+    return files
+
+
+def _local_files(local_dir: Path) -> list[str]:
+    return sorted(p.relative_to(local_dir).as_posix() for p in local_dir.rglob("*") if p.is_file())
+
+
+def push_dataset(local_dir: Path, s: AwsSettings, version: str, s3: Any = None) -> str:
+    """Upload ``local_dir`` as dataset ``version`` and return its ``s3://`` URI.
+
+    Every listed file is verified first. Unlisted files are refused, except the dataset card and the
+    optional unlabeled corpus. ``stats.json`` is uploaded last.
+    """
+    _check_version(version)
+    local_dir = Path(local_dir)
+    files = _read_manifest(local_dir)
+    for rel in _local_files(local_dir):
+        if rel not in files and rel not in _EXTRA_ALLOWED:
+            raise ManifestError(f"unlisted file {rel} in {local_dir}: it is not in {STATS_NAME}")
+    if version_exists(s, version, s3):
+        raise VersionExistsError(f"dataset version {version} already exists; versions are immutable")
+
+    # Data files first, then the card and optional corpus, then stats.json so its presence marks completion.
+    uploads = [rel for rel in _local_files(local_dir) if rel != STATS_NAME]
+    uploads.append(STATS_NAME)
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    for rel in uploads:
+        path = local_dir / rel
+        key = (PurePosixPath(_version_prefix(s, version)) / rel).as_posix()
+        client.upload_file(str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": _sha256(path)}})
+    return dataset_uri(s, version)
+
+
+def pull_dataset(s: AwsSettings, version: str, dest: Path, s3: Any = None) -> Path:
+    """Download dataset ``version`` into ``dest`` and verify it against its ``stats.json``."""
+    _check_version(version)
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    prefix = _version_prefix(s, version)
+    dest = Path(dest)
+    keys = _list_keys(client, bucket, prefix)
+    if f"{prefix}{STATS_NAME}" not in keys:
+        raise ManifestError(f"no complete dataset {version} in S3 (no {STATS_NAME})")
+    for key in keys:
+        rel = _safe_rel(key[len(prefix) :])
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, key, str(target))
+    _read_manifest(dest)
+    return dest
+
+
+def _list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
+    keys: list[str] = []
+    for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        keys.extend(obj["Key"] for obj in page.get("Contents", []))
+    return sorted(keys)
+
+
+def list_datasets(s: AwsSettings, s3: Any = None) -> list[str]:
+    """Versions that contain ``stats.json``. Incomplete versions are not listed."""
+    client = _client(s, s3)
+    root = f"{s.dataset_prefix}/"
+    versions = set()
+    for key in _list_keys(client, _bucket(s), root):
+        parts = key[len(root) :].split("/")
+        if len(parts) == 2 and parts[1] == STATS_NAME:
+            versions.add(parts[0])
+    return sorted(versions)
+
+
+def push_raw(local: Path, s: AwsSettings, s3: Any = None) -> SyncReport:
+    """Upload ``local/**`` to ``<raw_prefix>/``, skipping files whose size and sha256 already match."""
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    report = SyncReport()
+    local = Path(local)
+    for path in sorted(p for p in local.rglob("*") if p.is_file()):
+        rel = path.relative_to(local).as_posix()
+        key = (PurePosixPath(s.raw_prefix) / rel).as_posix()
+        digest = _sha256(path)
+        if _remote_matches(client, bucket, key, path.stat().st_size, digest):
+            report.skipped.append(key)
+            continue
+        client.upload_file(str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": digest}})
+        report.transferred.append(key)
+    return report
+
+
+def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
+    """Download ``<raw_prefix>/**`` into ``dest``, skipping files whose size and sha256 already match."""
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    root = f"{s.raw_prefix}/"
+    dest = Path(dest)
+    report = SyncReport()
+    for key in _list_keys(client, bucket, root):
+        rel = _safe_rel(key[len(root) :])
+        target = dest / rel
+        head = client.head_object(Bucket=bucket, Key=key)
+        digest = head.get("Metadata", {}).get("sha256")
+        if target.is_file() and digest and _sha256(target) == digest and target.stat().st_size == head["ContentLength"]:
+            report.skipped.append(key)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, key, str(target))
+        report.transferred.append(key)
+    return report
+
+
+def _remote_matches(client: Any, bucket: str, key: str, size: int, digest: str) -> bool:
+    try:
+        head = client.head_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        if _is_not_found(exc):
+            return False
+        raise
+    return head["ContentLength"] == size and head.get("Metadata", {}).get("sha256") == digest
