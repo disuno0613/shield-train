@@ -57,7 +57,7 @@ def test_git_sha_is_12_characters(fake_git):
     assert len(image.git_sha()) == 12
 
 
-def test_build_command_platform_and_tag(tmp_path):
+def test_build_command_platform_and_tag():
     run = FakeRun()
     ref = image.build_image("cpu", "abc123", run=run)
 
@@ -160,7 +160,7 @@ def test_dockerignore_excludes_secrets():
 def test_dockerfile_has_no_entrypoint_and_pins_base():
     text = (REPO_ROOT / "docker" / "Dockerfile.cpu").read_text(encoding="utf-8")
     assert "FROM python:3.12-slim" in text
-    assert "COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /bin/uv" in text
+    assert "COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv" in text
     assert "ENTRYPOINT" not in text
     assert "uv sync --frozen --no-dev --no-install-project" in text
 
