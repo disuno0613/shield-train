@@ -99,7 +99,7 @@ def test_build_dataset_llm_smoke_round_trips_the_cache(s):
 def test_llm_smoke_config_is_small_and_uses_the_configured_model():
     cfg = load_build_config(Path("configs/dataset/smoke-llm.yaml"))
     assert cfg.llm.enabled is True
-    assert cfg.llm.model_id == "global.amazon.ergo-1.0"
+    assert cfg.llm.model_id == "zai.glm-4.7-flash"
     assert cfg.llm.max_tokens == 4096
     assert 10 <= cfg.llm.n_train + cfg.llm.n_test <= 20
 

@@ -266,7 +266,7 @@ def test_resolved_bedrock_client_gets_configured_model_region_and_max_tokens(mon
     cfg.llm = dataclasses.replace(cfg.llm, max_tokens=777)
     build_module._resolve_llm_client(cfg, None)
     assert calls == [
-        {"model_id": "global.amazon.ergo-1.0", "region": "eu-central-1", "max_tokens": 777, "max_pool_connections": 10}
+        {"model_id": "zai.glm-4.7-flash", "region": "eu-central-1", "max_tokens": 777, "max_pool_connections": 10}
     ]
 
 
