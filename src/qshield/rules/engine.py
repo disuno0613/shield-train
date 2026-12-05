@@ -12,7 +12,15 @@ from qshield.rules.patterns import EMAIL_RE, classify_number, has_keyword
 from qshield.text.tokenize import pretokenize
 
 _CONTEXT_TOKENS = 5
-_CANDIDATE_RE = re.compile(r"(?:\+|KZ\d{2}|N)?\s?\d[\d\s\-\.\(\)]{6,30}[\dA-Z]", re.IGNORECASE)
+# A KZ/N prefix may not be glued to a preceding letter or digit (R13).
+_CANDIDATE_RE = re.compile(
+    r"(?:(?<![A-Za-zА-Яа-яЁё0-9])(?:KZ\d{2}|N)|\+)?\s?\d[\d\s\-\.\(\)]{6,30}[\dA-Z]",
+    re.IGNORECASE,
+)
+# IBANs whose body contains letters (R14).
+_IBAN_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Za-z0-9])", re.IGNORECASE
+)
 _TRAILING_SEP = re.compile(r"[\s\-.()]+\Z")
 _UNION_TYPES = frozenset({"IBAN", "CARD", "IIN", "PHONE", "DOC_NUMBER", "BANK_ACCOUNT"})
 
@@ -88,15 +96,23 @@ def apply_rules(text: str, model_spans: list[Span], candidate_union: bool = True
             taken.append((m.start(), m.end()))
 
     if candidate_union:
-        for m in _CANDIDATE_RE.finditer(text):
-            start, end = _trim_candidate(text, m.start(), m.end())
-            if start >= end or _overlaps(start, end, taken):
+        classified = []
+        for pattern in (_CANDIDATE_RE, _IBAN_CANDIDATE_RE):
+            for m in pattern.finditer(text):
+                start, end = _trim_candidate(text, m.start(), m.end())
+                if start >= end or _overlaps(start, end, taken):
+                    continue
+                raw = text[start:end]
+                typ, meta = classify_number(raw, doc.context(start, end))
+                if typ in _UNION_TYPES:
+                    classified.append((start, end, typ, meta))
+        # Longest candidate wins when the two patterns overlap.
+        classified.sort(key=lambda c: (-(c[1] - c[0]), c[0]))
+        for start, end, typ, meta in classified:
+            if _overlaps(start, end, taken):
                 continue
-            raw = text[start:end]
-            typ, meta = classify_number(raw, doc.context(start, end))
-            if typ in _UNION_TYPES:
-                entities.append(Entity(start, end, typ, raw, "rule", meta))
-                taken.append((start, end))
+            entities.append(Entity(start, end, typ, text[start:end], "rule", meta))
+            taken.append((start, end))
 
     entities.sort(key=lambda e: (e.start, e.end))
     return entities

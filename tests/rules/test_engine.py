@@ -35,3 +35,18 @@ def test_union_off_and_empty():
 def test_dob_context_false_without_keyword():
     ents = apply_rules("дата 01.02.1985 здесь", [Span(6, 16, "DATE")])
     assert ents[0].type == "DATE" and ents[0].meta["dob_context"] is False
+
+
+def test_letter_prefix_not_glued_to_word():
+    ents = apply_rules("IIN 990621412497", [])
+    assert [(e.type, e.text) for e in ents] == [("IIN", "990621412497")]
+
+
+def test_letter_prefix_kept_when_standalone():
+    ents = apply_rules("passport N12345678", [])
+    assert [(e.type, e.text) for e in ents] == [("DOC_NUMBER", "N12345678")]
+
+
+def test_iban_with_letters_in_body():
+    ents = apply_rules("IBAN: KZ86 125K ZT50 0410 0100", [])
+    assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86 125K ZT50 0410 0100")]
