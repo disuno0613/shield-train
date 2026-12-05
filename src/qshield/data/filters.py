@@ -6,13 +6,20 @@ import re
 
 from qshield.data.schema import Example
 
-_MONTHS_KK = "қаңтар|ақпан|наурыз|сәуір|мамыр|маусым|шілде|тамыз|қыркүйек|қазан|қараша|желтоқсан"
+_MONTHS_KK_CYRL = "қаңтар|ақпан|наурыз|сәуір|мамыр|маусым|шілде|тамыз|қыркүйек|қазан|қараша|желтоқсан"
+# Latin Kazakh (2021 alphabet with acute accents, plus informal ASCII spellings)
+_MONTHS_KK_LATN = (
+    "qańtar|qantar|aqpan|naýryz|nauryz|sáýir|saýir|sauir|mamyr|maýsym|mausym|"
+    "shilde|tamyz|qyrkúiek|qyrkuiek|qazan|qarasha|jeltoqsan|zheltoqsan"
+)
 _MONTHS_RU = "января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря"
 _MONTHS_EN = "january|february|march|april|may|june|july|august|september|october|november|december"
 
 DATE_RE = re.compile(
-    # day month year in kk, ru or en
-    r"\b\d{1,2}[ \t ]+(?:" + "|".join((_MONTHS_KK, _MONTHS_RU, _MONTHS_EN)) + r")[ \t ]+\d{4}\b"
+    # day month year in kk (cyrl or latn), ru or en
+    r"\b\d{1,2}[ \t ]+(?:"
+    + "|".join((_MONTHS_KK_CYRL, _MONTHS_KK_LATN, _MONTHS_RU, _MONTHS_EN))
+    + r")[ \t ]+\d{4}\b"
     # en month day, year
     r"|\b(?:" + _MONTHS_EN + r")[ \t ]+\d{1,2},?[ \t ]+\d{4}\b"
     # dd.mm.yyyy and ISO yyyy-mm-dd
@@ -22,7 +29,7 @@ DATE_RE = re.compile(
 )
 
 _CURRENCY = (
-    r"тенге|теңге|тг\.?|kzt|доллар\w*|usd|евро|eur|рубл\w*|руб\.?|rub|₸|₽|€|\$|£"
+    r"тенге|теңге|тг\.?|teńge|teñge|tenge|kzt|доллар\w*|usd|евро|eur|рубл\w*|руб\.?|rub|₸|₽|€|\$|£"
 )
 MONEY_RE = re.compile(
     # symbol before the amount: $500, ₸ 10 000
@@ -34,11 +41,13 @@ MONEY_RE = re.compile(
 
 _NAME = r"[^\W\d_][\w\-]*"
 _SP = r"[ \t ]"
+_ADDR_MARKERS_BEFORE = r"ул\.|пр\.|көшесі|көшесінде|kóshesi|koshesi|kóshesinde|koshesinde|dańǵyly|dangyly|street|avenue"
+_ADDR_MARKERS_AFTER = r"көшесі|көшесінде|kóshesi|koshesi|kóshesinde|koshesinde|dańǵyly|dangyly|street|avenue"
 ADDRESS_RE = re.compile(
-    # marker, then a name, then the house number: "ул. Абая, 15", "пр. Назарбаева 7", "Street Main 12"
-    r"\b(?:ул\.|пр\.|көшесі|көшесінде|street|avenue)" + _SP + "+" + _NAME + _SP + r"*,?" + _SP + r"*\d+"
-    # name, then the marker, then the house number: "Абай көшесі, 15", "Main street 12"
-    r"|\b" + _NAME + _SP + "+(?:көшесі|көшесінде|street|avenue)" + _SP + r"*,?" + _SP + r"*\d+",
+    # marker, then a name, then the house number: "ул. Абая, 15", "pr. Abai 7", "Street Main 12"
+    r"\b(?:" + _ADDR_MARKERS_BEFORE + r")" + _SP + "+" + _NAME + _SP + r"*,?" + _SP + r"*\d+"
+    # name, then the marker, then the house number: "Абай көшесі, 15", "Abai kóshesi, 15", "Main street 12"
+    r"|\b" + _NAME + _SP + "+(?:" + _ADDR_MARKERS_AFTER + r")" + _SP + r"*,?" + _SP + r"*\d+",
     re.IGNORECASE,
 )
 

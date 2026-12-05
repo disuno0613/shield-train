@@ -1,10 +1,17 @@
 import itertools
+import logging
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from qshield.data.sampling import InfeasibleMixError, MixConfig, bucket_of, build_mix
+from qshield.data.sampling import (
+    InfeasibleMixError,
+    MixConfig,
+    _largest_remainder,
+    bucket_of,
+    build_mix,
+)
 from qshield.data.schema import Example, Span, text_hash
 from qshield.labels import ALL_LABELS, SOURCE_ANNOTATED
 
@@ -187,3 +194,62 @@ def test_upsampling_adds_suffixed_real_duplicates():
     assert len(dups) == 15
     assert all(not ex.is_synthetic for ex in dups)
     assert len({ex.id for ex in mix}) == len(mix)
+
+
+def test_probe_source_cap_fills_bucket_and_warns(caplog):
+    cfg = MixConfig(total=1000, lang_mix={"en": 1.0}, min_label_mentions=0, source_cap=0.6)
+    real = [mk("en", "latn", "fewnerd", ("PERSON",), synthetic=False) for _ in range(10)]
+    real += [mk("en", "latn", "conll2003", ("PERSON",), synthetic=False) for _ in range(1000)]
+    with caplog.at_level(logging.WARNING, logger="qshield.data.sampling"):
+        mix = build_mix(real, [], cfg, set())
+    assert len(mix) == 1000
+    assert build_mix.stats["en"]["actual"] == 1000
+    assert build_mix.stats["en"]["per_source"] == {"conll2003": 990, "fewnerd": 10}
+    assert any("cap" in r.getMessage() and "breached" in r.getMessage() for r in caplog.records)
+    assert len({ex.id for ex in mix}) == 1000
+
+
+def test_exhausted_sources_reuse_bounded_then_undershoot(caplog):
+    cfg = MixConfig(total=20, lang_mix={"en": 1.0}, min_label_mentions=0, max_upsample=2.0)
+    real = [mk("en", "latn", "fewnerd", ("PERSON",), synthetic=False) for _ in range(3)]
+    real += [mk("en", "latn", "conll2003", ("PERSON",), synthetic=False) for _ in range(2)]
+    with caplog.at_level(logging.WARNING, logger="qshield.data.sampling"):
+        mix = build_mix(real, [], cfg, set())
+    # 5 examples, each usable at most ceil(2.0) = 2 times
+    assert len(mix) == 10
+    assert build_mix.stats["en"]["target"] == 20
+    assert build_mix.stats["en"]["actual"] == 10
+    bases = Counter(ex.id.split("#up")[0] for ex in mix)
+    assert max(bases.values()) <= 2
+    assert len({ex.id for ex in mix}) == 10
+    assert any("undershoot" in r.getMessage() for r in caplog.records)
+
+
+def test_largest_remainder_sums_exactly():
+    third = 1 / 3
+    alloc = _largest_remainder({"a": third, "b": third, "c": third}, 10)
+    assert sum(alloc.values()) == 10
+    assert sorted(alloc.values()) == [3, 3, 4]
+    assert _largest_remainder({"a": 0.7, "b": 0.3}, 7) == {"a": 5, "b": 2}
+
+
+def test_bucket_rows_match_target_when_sources_are_even():
+    cfg = MixConfig(total=10, lang_mix={"en": 1.0}, min_label_mentions=0)
+    real = []
+    for src in ("fewnerd", "conll2003", "kaznerd"):
+        real += [mk("en", "latn", src, ("PERSON",), synthetic=False) for _ in range(10)]
+    mix = build_mix(real, [], cfg, set())
+    assert len(mix) == 10
+    assert sum(build_mix.stats["en"]["per_source"].values()) == 10
+
+
+def test_upsample_cap_counts_duplicates_across_labels():
+    cfg = MixConfig(total=10, lang_mix={"en": 1.0}, min_label_mentions=1000, max_upsample=2.0)
+    real = [mk("en", "latn", "fewnerd", ("PERSON", "ORG"), synthetic=False) for _ in range(10)]
+    mix = build_mix(real, [], cfg, set())
+    person_pool = sum(1 for ex in mix if any(sp.label == "PERSON" for sp in ex.spans))
+    org_pool = sum(1 for ex in mix if any(sp.label == "ORG" for sp in ex.spans))
+    assert person_pool <= 20
+    assert org_pool <= 20
+    assert person_pool == 20
+    assert org_pool == 20
