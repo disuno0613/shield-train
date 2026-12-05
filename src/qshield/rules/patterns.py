@@ -47,8 +47,24 @@ def _load_phone_prefixes() -> tuple[str, ...]:
     return tuple(p for group in data.values() for p in group)
 
 
+@functools.lru_cache(maxsize=None)
+def _keyword_patterns(key: str) -> tuple[re.Pattern, ...]:
+    """Compile a keyword group to word-boundary regexes.
+
+    Every keyword must start at a word boundary. Keywords of 3 or fewer characters must also end
+    at a word boundary, so short keywords such as "тел" or "шот" match whole words only.
+    """
+    patterns = []
+    for kw in load_keywords()[key]:
+        body = re.escape(kw)
+        if len(kw) <= 3:
+            body += r"(?!\w)"
+        patterns.append(re.compile(r"(?<!\w)" + body))
+    return tuple(patterns)
+
+
 def _has_keyword(context_lower: str, key: str) -> bool:
-    return any(word in context_lower for word in load_keywords()[key])
+    return any(p.search(context_lower) for p in _keyword_patterns(key))
 
 
 def _is_known_prefix(norm: str) -> bool:

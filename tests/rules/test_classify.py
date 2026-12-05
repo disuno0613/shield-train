@@ -52,6 +52,26 @@ def test_phone_keyword_does_not_include_nomer():
     assert "номер" not in load_keywords()["phone"]
 
 
+@pytest.mark.parametrize("raw,ctx,not_want", [
+    ("12345678901", "получатель", "PHONE"),       # "тел" inside a longer word
+    ("80123456789", "пользователь", "PHONE"),     # "тел" inside a longer word, bare 8 + unknown prefix
+])
+def test_keyword_not_matched_inside_word_phone(raw, ctx, not_want):
+    assert classify_number(raw, ctx)[0] != not_want
+
+
+@pytest.mark.parametrize("raw,ctx,want", [
+    ("1234567890123", "расчёт", "NUM_ID"),       # "счёт" inside a longer word
+    ("1234567890123", "шотландия", "NUM_ID"),    # "шот" inside a longer word
+])
+def test_keyword_not_matched_inside_word_account(raw, ctx, want):
+    assert classify_number(raw, ctx)[0] == want
+
+
+def test_short_keyword_with_dot_still_matches():
+    assert classify_number("87011234567", "тел.")[0] == "PHONE"
+
+
 def test_keyword_keys_present():
     kw = load_keywords()
     assert set(kw) == {"iin", "phone", "doc", "account", "card", "iban", "dob", "contract"}
