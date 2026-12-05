@@ -52,7 +52,9 @@ on a new branch, `feat/aws-mlops`, cut from `main`.
     `qshield/hf-token`.
   - It never goes into the repo, images, job requests, logs, `stats.json` or MLflow.
   - CDK creates the secret empty. The user puts the value in themselves.
-- **No hardcoded identifiers:** no account IDs, emails or Bedrock model IDs in committed files. The budget email
+- **No hardcoded identifiers:** no account IDs or emails in committed files. The Bedrock model ID lives only in
+  `configs/dataset/default.yaml` (`eu.anthropic.claude-sonnet-4-6`, chosen by the user; Claude 5+ is not enabled for
+  this account) and never in `src/`. The budget email
   comes from CDK context. `configs/aws.local.yaml`, which holds the stack outputs, is git-ignored.
 - **Tests never call real AWS.** Use moto, botocore `Stubber` or fakes. The CDK tests only synthesise. Docker is
   invoked only in tests marked `@pytest.mark.docker`, which are skipped by default.
@@ -88,6 +90,11 @@ on a new branch, `feat/aws-mlops`, cut from `main`.
   be tested with `Stubber`.
 - **P2-R4:** the MLflow tracking server (size `Small`) is billed while it runs. CDK creates it, and
   `qshield mlflow stop` / `start` control it. The runbook says to stop it between experiment rounds.
+- **P2-R6:** the AWS CLI profile is `qshield`. `configs/aws.yaml` carries `profile: qshield`; every boto3 client is
+  created from `boto3.Session(profile_name=…, region_name=…)`. Inside SageMaker jobs the profile is ignored
+  (`AwsSettings.from_env()` sets `profile=None`, so the execution role is used). `AWS_PROFILE` overrides the file.
+- **P2-R7:** quotas checked 2026-12-05 in eu-central-1: `ml.m5.xlarge` processing 8, `ml.c7i.2xlarge` processing 2,
+  `ml.g5.xlarge` / `ml.g6.xlarge` spot training 1 each. Plan 2 needs no quota increase; eu-west-1 is not used.
 - **P2-R5:** this plan creates the `qshield-gpu` ECR repository but builds no GPU image. Plan 3 adds the GPU
   Dockerfile together with the torch dependencies.
 
@@ -565,9 +572,9 @@ Job definitions (exact values):
    with a note never to paste the token on the command line in shared terminals.
 5. Request Bedrock model access, then list profiles with
    `aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'eu.anthropic')].inferenceProfileId"`
-   and put the Sonnet id into `llm.model_id` in `configs/dataset/default.yaml`.
+   and confirm `eu.anthropic.claude-sonnet-4-6` (already set in `configs/dataset/default.yaml`) is listed and `ACTIVE`.
 6. `qshield aws sync-outputs`.
-7. Service Quotas to request: `ml.m5.xlarge for processing job usage` ≥ 1. Plan 3 adds the GPU quotas `ml.g5.xlarge` /
+7. Service Quotas: `ml.m5.xlarge for processing job usage` ≥ 1 (8 granted on 2026-12-05). Plan 3 adds the GPU quotas `ml.g5.xlarge` /
    `ml.g6.xlarge` for spot training job usage.
 8. `qshield image push cpu`.
 9. `qshield raw push`.

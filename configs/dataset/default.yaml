@@ -15,7 +15,7 @@ synthetic:
   negatives: 40000
 llm:
   enabled: true
-  model_id: null  # set to the eu.anthropic.* Sonnet inference profile; never hardcoded
+  model_id: eu.anthropic.claude-sonnet-4-6  # EU inference profile; verified active 2026-12-05 (Claude 5+ not enabled for this account)
   region: eu-central-1
   n_train: 25000
   n_test: 3000
