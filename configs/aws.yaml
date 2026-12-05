@@ -1,0 +1,7 @@
+region: eu-central-1
+profile: qshield
+stack_name: QShieldStack
+hf_secret_id: qshield/hf-token
+dataset_prefix: datasets/qshield-ner
+raw_prefix: raw
+cache_prefix: cache/llm
