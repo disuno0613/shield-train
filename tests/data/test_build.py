@@ -150,3 +150,62 @@ def test_synthetic_render_gives_up_instead_of_looping(tmp_path, monkeypatch):
     templates = load_templates(Path("resources/templates"), "en", "train")
     with pytest.raises(ValueError, match="could not reach 3 train mentions"):
         build_module._render_synthetic(templates, ValueFactory(pools, rng), rng, 3, 0, "train")
+
+
+def _raw_copy(tmp_path: Path) -> Path:
+    raw = tmp_path / "raw"
+    shutil.copytree(Path("tests/fixtures/raw"), raw)
+    return raw
+
+
+def _append(path: Path, text: str) -> None:
+    path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+
+def test_dev_and_test_texts_are_disjoint(tmp_path):
+    # The fewnerd test rows are appended to fewnerd train, so the same texts can land in dev (hash split)
+    # and in test_fewnerd. The builder must drop them from dev.
+    raw = _raw_copy(tmp_path)
+    _append(raw / "fewnerd" / "train.txt", "\n" + (raw / "fewnerd" / "test.txt").read_text(encoding="utf-8"))
+    out = build_dataset(load_build_config(SMOKE, out_root=tmp_path / "out", raw_root=raw, dev_fraction=0.5),
+                        llm_client=FakeLLM())
+    dev_h = {text_hash(e.text) for e in read_jsonl(out / "dev.jsonl")}
+    test_h = {text_hash(e.text) for f in out.glob("test_*.jsonl") for e in read_jsonl(f)}
+    assert dev_h and not dev_h & test_h
+    stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
+    assert stats["dev_test_overlap_drops"] > 0
+
+
+def test_ids_unique_within_every_output_file(tmp_path):
+    out = build_dataset(load_build_config(SMOKE, out_root=tmp_path), llm_client=FakeLLM())
+    for path in sorted(out.glob("*.jsonl")):
+        ids = [e.id for e in read_jsonl(path)]
+        assert len(ids) == len(set(ids)), path.name
+
+
+def test_eval_dedup_keeps_first_id_per_text():
+    def ex(id_: str, text: str):
+        return make_example(text, [], id=id_, lang="en", script="latn", source="synthetic",
+                            is_synthetic=True, is_augmented=False, annotated_labels=ALL_LABELS)
+
+    rows = [ex("b", "Same text"), ex("a", "Same  TEXT"), ex("c", "Other")]
+    kept, dropped = build_module._dedup_by_text(rows)
+    assert [e.id for e in kept] == ["a", "c"]
+    assert dropped == 1
+
+
+def test_stats_count_dev_test_overlap_and_eval_dedup(tmp_path):
+    out = build_dataset(load_build_config(SMOKE, out_root=tmp_path), llm_client=FakeLLM())
+    stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
+    assert isinstance(stats["dev_test_overlap_drops"], int)
+    assert isinstance(stats["eval_dedup_drops"], int)
+
+
+def test_prefilter_does_not_drop_eval_rows(tmp_path):
+    # R27: the unannotated-pattern prefilter runs on train only. A fewnerd test row with a dd.mm.yyyy date
+    # (DATE is not annotated by fewnerd) must stay in test_fewnerd.
+    raw = _raw_copy(tmp_path)
+    _append(raw / "fewnerd" / "test.txt", "\nMeeting\tO\non\tO\n01.02.1985\tO\nwith\tO\nIvan\tB-person-artist\n")
+    out = build_dataset(load_build_config(SMOKE, out_root=tmp_path / "out", raw_root=raw), llm_client=FakeLLM())
+    texts = [e.text for e in read_jsonl(out / "test_fewnerd.jsonl")]
+    assert any("01.02.1985" in t for t in texts)

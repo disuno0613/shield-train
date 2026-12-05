@@ -164,6 +164,18 @@ def _drop_eval_overlap(examples: list[Example], eval_hashes: set[str]) -> tuple[
     return kept, len(examples) - len(kept)
 
 
+def _dedup_by_text(examples: list[Example]) -> tuple[list[Example], int]:
+    """Keep the first example per text hash, in id order. Returns the kept rows and the drop count."""
+    seen: set[str] = set()
+    kept: list[Example] = []
+    for ex in sorted(examples, key=lambda e: e.id):
+        digest = text_hash(ex.text)
+        if digest not in seen:
+            seen.add(digest)
+            kept.append(ex)
+    return kept, len(examples) - len(kept)
+
+
 def _prefilter(examples: list[Example]) -> tuple[list[Example], Counter]:
     """Drop examples whose text matches a date, money or address pattern the source did not annotate (R27)."""
     kept: list[Example] = []
@@ -450,16 +462,22 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
             client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng
         )
 
-    # Dev and test are fixed before any train row is augmented (R39).
+    # Eval sets are fixed before any train row is augmented (R39). Synthetic dev and test rows are
+    # deduplicated by text. Dev then loses every row whose text is a test text.
+    syn_test, dedup_test = _dedup_by_text(syn_test)
     test_sets: dict[str, list[Example]] = {f"test_{s}": test_by_source[s] for s in cfg.sources}
     test_sets["test_kk_latn"] = test_kk_latn
     test_sets["test_synthetic"] = syn_test
     if client is not None:
         test_sets["test_realistic"] = llm_test
+    test_hashes = {text_hash(e.text) for examples in test_sets.values() for e in examples}
+    real_dev, dev_overlap_real = _drop_eval_overlap(real_dev, test_hashes)
+    syn_dev, dev_overlap_syn = _drop_eval_overlap(syn_dev, test_hashes)
+    syn_dev, dedup_dev = _dedup_by_text(syn_dev)
     dev = real_dev + syn_dev
-    exclude_hashes = {text_hash(e.text) for e in dev}
-    for examples in test_sets.values():
-        exclude_hashes |= {text_hash(e.text) for e in examples}
+    dev_test_overlap_drops = dev_overlap_real + dev_overlap_syn
+    eval_dedup_drops = dedup_dev + dedup_test
+    exclude_hashes = {text_hash(e.text) for e in dev} | test_hashes
 
     # 5. Augment train only. A real train row whose text is a dev or test text is dropped before
     # augmentation, so none of its copies (translit, lowercase) can reach train (R39).
@@ -489,6 +507,8 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
         "splits": {name: _split_summary(examples) for name, examples in splits.items()},
         "load": load_stats,
         "train_eval_overlap_drops": train_eval_overlap_drops,
+        "dev_test_overlap_drops": dev_test_overlap_drops,
+        "eval_dedup_drops": eval_dedup_drops,
         "prefilter_drops": {s: prefilter_drops.get(s, 0) for s in cfg.sources},
         "translit": dict(augment_counts),
         "llm": llm_stats,
