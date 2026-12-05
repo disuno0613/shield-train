@@ -571,8 +571,9 @@ Job definitions (exact values):
 4. Put the HF secret value with `aws secretsmanager put-secret-value --secret-id qshield/hf-token --secret-string file://…`,
    with a note never to paste the token on the command line in shared terminals.
 5. Request Bedrock model access, then list profiles with
-   `aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'eu.anthropic')].inferenceProfileId"`
-   and confirm `eu.anthropic.claude-sonnet-4-6` (already set in `configs/dataset/default.yaml`) is listed and `ACTIVE`.
+   `aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'ergo')].inferenceProfileId"`
+   and confirm `global.amazon.ergo-1.0` (already set in `configs/dataset/default.yaml`) is listed and `ACTIVE`. A global
+   profile may route requests to any commercial region, outside the EU; this is acceptable because the data is synthetic.
 6. `qshield aws sync-outputs`.
 7. Service Quotas: `ml.m5.xlarge for processing job usage` ≥ 1 (8 granted on 2026-12-05). Plan 3 adds the GPU quotas `ml.g5.xlarge` /
    `ml.g6.xlarge` for spot training job usage.
@@ -584,7 +585,7 @@ Job definitions (exact values):
 13. `qshield mlflow stop` when idle.
 
 The runbook also has a cost table: Processing `ml.m5.xlarge` ≈ $0.23/h; MLflow Small billed while running; a Bedrock
-full build ≈ $150–200 on the first run and ≈ $0 on cached re-runs.
+full build costs depend on Amazon Ergo pricing: estimate from the LLM smoke job's token usage before the full build, and expect ≈ $0 on cached re-runs.
 
 - [ ] **Step 1: Write failing tests**
 

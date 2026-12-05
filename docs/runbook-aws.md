@@ -9,8 +9,8 @@ PowerShell and a bash form where the shells differ. Commands that are the same i
 |---|---|
 | SageMaker Processing `ml.m5.xlarge` | about $0.23 per hour, billed while the job runs |
 | SageMaker MLflow Small | billed while the server runs: stop it when idle (step 17) |
-| Bedrock LLM smoke (`build-dataset-llm-smoke`, 16 calls) | a few cents |
-| Bedrock full build (`build-dataset`, first run) | about $150 to $200 |
+| Bedrock LLM smoke (`build-dataset-llm-smoke`, 16 calls) | depends on Amazon Ergo pricing; see token usage in `stats.json` |
+| Bedrock full build (`build-dataset`, first run) | depends on Amazon Ergo pricing; estimate from the LLM smoke job's token usage before the full build |
 | Bedrock cached re-run (LLM reply cache hit) | about $0 |
 
 The budget alarm is set to `budget_usd: 1000` in `infra/cdk.json`. No budget alarm is created unless
@@ -110,12 +110,15 @@ aws secretsmanager put-secret-value --region eu-central-1 --secret-id qshield/hf
 
 ### 5. Check Bedrock model access
 
-Request Bedrock model access in the console. Then confirm the EU inference profile for Claude Sonnet 4.6 is listed
-and `ACTIVE`. `eu.anthropic.claude-sonnet-4-6` is already set in `configs/dataset/default.yaml`:
+Request Bedrock model access in the console. Then confirm the global inference profile for Amazon Ergo is listed
+and `ACTIVE`. The expected id is `global.amazon.ergo-1.0`, already set in `configs/dataset/default.yaml`:
 
 ```
-aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'eu.anthropic')].inferenceProfileId"
+aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'ergo')].inferenceProfileId"
 ```
+
+A global profile may route requests to any commercial AWS region, outside the EU. This is acceptable because the
+generated data is synthetic. The model does not support `temperature`, so the client never sends it.
 
 ### 6. Write the stack outputs
 
