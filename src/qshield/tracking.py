@@ -1,7 +1,10 @@
 """MLflow tracking: the tracking URI, runs with standard tags, and control of the SageMaker managed server.
 
-``mlflow`` is imported only inside ``start_run`` and only when a URI is set, so code that never tracks does not pay
-for the import. Runs go through ``MlflowClient`` rather than the fluent API, so no global tracking URI is changed.
+``mlflow`` is imported only inside ``start_run`` and ``global_tracking_uri`` and only when a URI is set, so code that
+never tracks does not pay for the import. Runs go through ``MlflowClient`` with an explicit URI. The
+``sagemaker-mlflow`` request-header plugin ignores that and reads MLflow's GLOBAL tracking URI on every request, so
+``start_run`` and the build-logging path set the global URI to the run's URI for the duration of the block and restore
+the previous global state afterwards (``global_tracking_uri``).
 """
 
 from __future__ import annotations
@@ -80,7 +83,7 @@ def start_run(
 
     from mlflow.tracking import MlflowClient
 
-    with bounded_http_env():
+    with bounded_http_env(), global_tracking_uri(uri):
         client = MlflowClient(tracking_uri=uri)
         found = client.get_experiment_by_name(experiment)
         experiment_id = found.experiment_id if found is not None else client.create_experiment(experiment)
@@ -115,6 +118,34 @@ def bounded_http_env() -> Iterator[None]:
     finally:
         for key in added:
             os.environ.pop(key, None)
+
+
+@contextmanager
+def global_tracking_uri(uri: str) -> Iterator[None]:
+    """Make MLflow's global tracking URI ``uri`` for the block, then restore the previous global state.
+
+    The previous state is MLflow's private ``_tracking_uri`` (None when never set, so the default local store applies
+    again) and the ``MLFLOW_TRACKING_URI`` env var, which is set to ``uri`` only when it was unset and is restored to
+    its previous value, or unset again, on exit. Needed because the SageMaker header plugin parses the global URI as
+    an ARN on every request. Nested use restores correctly.
+    """
+    import mlflow
+    from mlflow.tracking._tracking_service import utils as tracking_utils
+
+    previous_global = tracking_utils._tracking_uri
+    previous_env = os.environ.get(TRACKING_URI_ENV)
+    if previous_env is None:
+        os.environ[TRACKING_URI_ENV] = uri
+    mlflow.set_tracking_uri(uri)
+    try:
+        yield
+    finally:
+        # set_tracking_uri(None) unsets the env var, so the env is restored after it.
+        mlflow.set_tracking_uri(previous_global)
+        if previous_env is None:
+            os.environ.pop(TRACKING_URI_ENV, None)
+        else:
+            os.environ[TRACKING_URI_ENV] = previous_env
 
 
 # SageMaker managed tracking server

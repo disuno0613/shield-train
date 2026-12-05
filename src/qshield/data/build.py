@@ -431,29 +431,31 @@ def _log_run(cfg: BuildConfig, out_dir: Path, stats: dict[str, Any], settings: A
     if uri is None:
         return
     try:
-        status = tracking.unready_status(uri, settings.session() if settings is not None else None)
-        if status is not None:
-            logger.warning("MLflow server %s; skipping run logging", status)
-            return
-        with tracking.start_run(
-            DATASET_EXPERIMENT,
-            f"dataset-{cfg.version}",
-            params={"version": cfg.version, "seed": cfg.seed, "mix_total": stats["splits"]["train"]["examples"]},
-            tags={"dataset_version": cfg.version},
-            uri=uri,
-        ) as run:
-            metrics: dict[str, float] = {f"{name}_examples": s["examples"] for name, s in stats["splits"].items()}
-            for split in ("train", "test"):
-                gen = stats["llm"].get(split)
-                if gen:
-                    metrics[f"llm_{split}_drops"] = sum(gen[field] for field in _LLM_DROP_FIELDS)
-                    metrics[f"llm_{split}_errors"] = gen["llm_errors"]
-            cache = stats["llm"].get("cache")
-            if cache:
-                metrics["llm_cache_hits"] = cache["hits"]
-                metrics["llm_cache_misses"] = cache["misses"]
-            run.log_metrics(metrics)
-            run.log_artifact(out_dir / "stats.json")
+        # The global URI must be the run's URI for every MLflow request, including the SageMaker header plugin's.
+        with tracking.global_tracking_uri(uri):
+            status = tracking.unready_status(uri, settings.session() if settings is not None else None)
+            if status is not None:
+                logger.warning("MLflow server %s; skipping run logging", status)
+                return
+            with tracking.start_run(
+                DATASET_EXPERIMENT,
+                f"dataset-{cfg.version}",
+                params={"version": cfg.version, "seed": cfg.seed, "mix_total": stats["splits"]["train"]["examples"]},
+                tags={"dataset_version": cfg.version},
+                uri=uri,
+            ) as run:
+                metrics: dict[str, float] = {f"{name}_examples": s["examples"] for name, s in stats["splits"].items()}
+                for split in ("train", "test"):
+                    gen = stats["llm"].get(split)
+                    if gen:
+                        metrics[f"llm_{split}_drops"] = sum(gen[field] for field in _LLM_DROP_FIELDS)
+                        metrics[f"llm_{split}_errors"] = gen["llm_errors"]
+                cache = stats["llm"].get("cache")
+                if cache:
+                    metrics["llm_cache_hits"] = cache["hits"]
+                    metrics["llm_cache_misses"] = cache["misses"]
+                run.log_metrics(metrics)
+                run.log_artifact(out_dir / "stats.json")
     except Exception as exc:  # noqa: BLE001 - any tracking failure must not lose the built dataset
         logger.warning("MLflow logging failed; the dataset in %s is complete: %s", out_dir, exc)
 

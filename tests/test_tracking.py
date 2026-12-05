@@ -10,9 +10,11 @@ import re
 from pathlib import Path
 
 import boto3
+import mlflow
 import pytest
 from botocore.stub import Stubber
 from mlflow.tracking import MlflowClient
+from mlflow.tracking._tracking_service import utils as tracking_utils
 from typer.testing import CliRunner
 
 from qshield import cli, tracking
@@ -112,6 +114,65 @@ def test_run_tags_include_git_sha(tmp_path, monkeypatch):
     assert tags["git_sha"] == image.git_sha()
     assert tags["job_name"] == "job-42"
     assert tags["dataset_version"] == "v9"
+
+
+@pytest.fixture
+def mlflow_global_uri():
+    """Restore MLflow's global tracking URI after a test that changes it."""
+    saved = tracking_utils._tracking_uri
+    yield
+    mlflow.set_tracking_uri(saved)
+
+
+def test_global_tracking_uri_is_set_inside_and_restored(tmp_path, monkeypatch, mlflow_global_uri):
+    previous = f"file:{tmp_path / 'previous'}"
+    uri = f"file:{tmp_path / 'run'}"
+    mlflow.set_tracking_uri(previous)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", previous)
+
+    with tracking.global_tracking_uri(uri):
+        assert mlflow.get_tracking_uri() == uri
+        with tracking.global_tracking_uri(uri):  # nested use restores to the outer value
+            assert mlflow.get_tracking_uri() == uri
+        assert mlflow.get_tracking_uri() == uri
+
+    assert mlflow.get_tracking_uri() == previous
+    assert os.environ["MLFLOW_TRACKING_URI"] == previous
+
+
+def test_global_tracking_uri_restores_unset_default_state(tmp_path, monkeypatch, mlflow_global_uri):
+    uri = f"file:{tmp_path / 'run'}"
+    mlflow.set_tracking_uri(None)
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+
+    with tracking.global_tracking_uri(uri):
+        assert mlflow.get_tracking_uri() == uri
+        assert os.environ["MLFLOW_TRACKING_URI"] == uri
+
+    assert tracking_utils._tracking_uri is None
+    assert "MLFLOW_TRACKING_URI" not in os.environ
+
+
+def test_start_run_sets_global_uri_during_the_run(tmp_path, monkeypatch, mlflow_global_uri):
+    uri = f"file:{tmp_path / 'mlruns'}"
+    seen = {}
+    with tracking.start_run("qshield-datasets", "run", params={}, tags={}, uri=uri):
+        seen["inside"] = mlflow.get_tracking_uri()
+    assert seen["inside"] == uri
+    assert "MLFLOW_TRACKING_URI" not in os.environ
+
+
+def test_sagemaker_header_provider_needs_the_arn_as_global_uri(mlflow_global_uri):
+    """The real plugin class: it reads the GLOBAL URI and parses it as an ARN, so the bug path is covered offline."""
+    from sagemaker_mlflow.mlflow_sagemaker_request_header_provider import MlflowSageMakerRequestHeaderProvider
+
+    with tracking.global_tracking_uri(ARN):
+        headers = MlflowSageMakerRequestHeaderProvider().request_headers()
+    assert headers == {"x-mlflow-sm-tracking-server-arn": ARN}
+
+    mlflow.set_tracking_uri(None)
+    with pytest.raises(IndexError):  # the bug: the default local URI is not an ARN
+        MlflowSageMakerRequestHeaderProvider().request_headers()
 
 
 def test_build_logs_run(tmp_path, monkeypatch):
