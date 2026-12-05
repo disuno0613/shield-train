@@ -132,23 +132,93 @@ NEREL_ENTITIES: list[tuple[str, str, list[str] | None]] = [
 ]
 
 
-def _nerel_ann() -> str:
+def _brat_ann(text: str, entities: list[tuple[str, str, list[str] | None]]) -> str:
     lines: list[str] = []
-    for n, (etype, surface, fragments) in enumerate(NEREL_ENTITIES, 1):
+    for n, (etype, surface, fragments) in enumerate(entities, 1):
         if fragments is None:
-            start = NEREL_TEXT.index(surface)
+            start = text.index(surface)
             offs = f"{start} {start + len(surface)}"
         else:
             pieces = []
             cursor = 0
             for frag in fragments:
-                start = NEREL_TEXT.index(frag, cursor)
+                start = text.index(frag, cursor)
                 pieces.append(f"{start} {start + len(frag)}")
                 cursor = start + len(frag)
             offs = ";".join(pieces)
         lines.append(f"T{n}\t{etype} {offs}\t{surface}")
     lines.append("R1\tOwner Arg1:T1 Arg2:T3")
     return "\n".join(lines) + "\n"
+
+
+def _nerel_ann() -> str:
+    return _brat_ann(NEREL_TEXT, NEREL_ENTITIES)
+
+
+# Held-out test splits. They are separate invented sentences, so the builder's
+# leakage checks have real train and test texts to compare.
+COLLECTION3_TEST: list[list[tuple[str, str]]] = [
+    [("Вика", "B-PER"), ("Варова", "I-PER"), ("вернулась", "O"), ("из", "O"),
+     ("Сарова", "B-LOC"), (".", "O")],
+    [("ООО", "B-ORG"), ("Ветра", "I-ORG"), ("открыло", "O"), ("офис", "O"), ("в", "O"),
+     ("Сарове", "B-LOC"), (".", "O")],
+]
+
+FEWNERD_TEST: list[list[tuple[str, str]]] = [
+    [("Kalmara", "location-city"), ("hosted", "O"), ("Orbita", "organization-company"),
+     ("Corp", "organization-company"), ("summit", "O"), (".", "O")],
+    [("Sess", "person-artist"), ("spoke", "O"), ("to", "O"), ("Tarvan", "person-other"), (".", "O")],
+]
+
+CONLL_TEST: list[tuple[list[str], list[str]]] = [
+    (
+        ["Mirel", "Dorvik", "visited", "Vesta", "Holding", "in", "Morvale", "."],
+        ["B-PER", "B-PER", "O", "B-ORG", "I-ORG", "O", "B-LOC", "O"],
+    ),
+    (["Orbita", "Corp", "hired", "Sess", "."], ["B-ORG", "I-ORG", "O", "B-PER", "O"]),
+]
+
+KAZNERD_TEST: list[list[tuple[str, str]]] = [
+    [("Айгүл", "B-PERSON"), ("Қанатова", "I-PERSON"), ("2021", "B-DATE"), ("жылы", "I-DATE"),
+     ("Сауран", "B-ORGANISATION"), ("Құрылысы", "I-ORGANISATION"), ("12", "B-MONEY"),
+     ("миллион", "I-MONEY"), ("теңге", "I-MONEY"), (".", "O")],
+    [("Байланыс", "O"), ("+77051234567", "B-CONTACT"), ("немесе", "O"),
+     ("info@example.org", "B-CONTACT"), ("Алматыда", "B-GPE"), (".", "O")],
+]
+
+NEREL_TEST_TEXT = (
+    "Компания ТоргСервис наняла Анну Белову 3 марта 2021 года за 12 000 000 рублей."
+    "\r\nПротокол подписал Игорь Лаптев."
+)
+NEREL_TEST_ENTITIES: list[tuple[str, str, list[str] | None]] = [
+    ("ORGANIZATION", "Компания ТоргСервис", None),
+    ("PERSON", "Анну Белову", None),
+    ("DATE", "3 марта 2021 года", None),
+    ("MONEY", "12 000 000 рублей", None),
+    ("PERSON", "Игорь Лаптев", None),
+]
+
+
+def write_test_splits() -> None:
+    _write_column_file(RAW / "collection3" / "test.txt", COLLECTION3_TEST, " ")
+    _write_column_file(RAW / "fewnerd" / "test.txt", FEWNERD_TEST, "\t")
+    _write_column_file(RAW / "kaznerd" / "test.txt", KAZNERD_TEST, " ")
+    table = pa.table(
+        {
+            "tokens": pa.array([toks for toks, _ in CONLL_TEST], type=pa.list_(pa.string())),
+            "ner_tags": pa.array(
+                [[CONLL_TAGS.index(t) for t in tags] for _, tags in CONLL_TEST],
+                type=pa.list_(pa.int64()),
+            ),
+        }
+    )
+    conll_dir = RAW / "conll2003" / "test"
+    conll_dir.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, conll_dir / "test-00000-of-00001.parquet")
+    nerel_dir = RAW / "nerel" / "test"
+    nerel_dir.mkdir(parents=True, exist_ok=True)
+    (nerel_dir / "doc1.txt").write_bytes(NEREL_TEST_TEXT.encode("utf-8"))
+    (nerel_dir / "doc1.ann").write_bytes(_brat_ann(NEREL_TEST_TEXT, NEREL_TEST_ENTITIES).encode("utf-8"))
 
 
 def write_kaznerd() -> None:
@@ -168,4 +238,5 @@ if __name__ == "__main__":
     write_fewnerd()
     write_kaznerd()
     write_nerel()
+    write_test_splits()
     print(f"wrote fixtures under {RAW}")

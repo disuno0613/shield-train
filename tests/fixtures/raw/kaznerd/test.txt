@@ -1,0 +1,18 @@
+Айгүл B-PERSON
+Қанатова I-PERSON
+2021 B-DATE
+жылы I-DATE
+Сауран B-ORGANISATION
+Құрылысы I-ORGANISATION
+12 B-MONEY
+миллион I-MONEY
+теңге I-MONEY
+. O
+
+Байланыс O
++77051234567 B-CONTACT
+немесе O
+info@example.org B-CONTACT
+Алматыда B-GPE
+. O
+

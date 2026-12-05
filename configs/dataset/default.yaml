@@ -1,0 +1,39 @@
+# Full dataset build on the real raw data (data/raw, git-ignored). Output goes to data/dataset/<version>/.
+version: v1
+raw_root: data/raw
+out_root: data
+resources_dir: resources
+seed: 20261205
+sources: [collection3, conll2003, fewnerd, kaznerd, nerel]
+translit:
+  kk_share: 0.35
+  ru_share: 0.1
+  entity_only_share: 0.3
+  lowercase_share: 0.1
+synthetic:
+  per_label_mentions: 8000
+  negatives: 40000
+llm:
+  enabled: true
+  model_id: null  # set to the eu.anthropic.* Sonnet inference profile; never hardcoded
+  region: eu-central-1
+  n_train: 25000
+  n_test: 3000
+  train_styles: [casual chat message, customer support ticket, pasted email excerpt, short question, bug report, form-filling help, formal letter, voice-to-text transcript]
+  train_topics: [banking, telecom, HR and recruitment, real estate, government services, healthcare, logistics, retail orders, education, legal contracts, insurance, tax]
+  test_styles: [forum post, SMS-style note, meeting minutes, job application cover note]
+  test_topics: [travel bookings, utilities, car rental, library services, municipal permits]
+mix:
+  total: 300000
+  lang_mix: {kk-cyrl: 0.30, kk-latn: 0.15, ru: 0.25, en: 0.20, mixed: 0.10}
+  alpha: 0.5
+  source_cap: 0.6
+  min_label_mentions: 5000
+  max_upsample: 5.0
+  negative_share: 0.25
+  synthetic_cap: 0.40
+  seed: 20261205
+dev_fraction: 0.05
+unlabeled:
+  langs: [kk, ru, en]
+  chars_per_lang: 300000000

@@ -1,0 +1,38 @@
+# Smoke build on the committed fixtures (tests/fixtures/raw). Tests override out_root with a tmp dir.
+version: smoke
+raw_root: tests/fixtures/raw
+out_root: data
+resources_dir: resources
+seed: 13
+sources: [collection3, conll2003, fewnerd, kaznerd, nerel]
+translit:
+  kk_share: 0.35
+  ru_share: 0.1
+  entity_only_share: 0.3
+  lowercase_share: 0.1
+synthetic:
+  per_label_mentions: 40
+  negatives: 20
+llm:
+  enabled: false
+  model_id: null
+  region: eu-central-1
+  n_train: 30
+  n_test: 12
+  train_styles: [casual chat message, support ticket, pasted email excerpt]
+  train_topics: [banking, HR and recruitment, logistics]
+  test_styles: [forum post, SMS-style note]
+  test_topics: [travel bookings, municipal permits]
+mix:
+  total: 400
+  lang_mix: {kk-cyrl: 0.30, kk-latn: 0.15, ru: 0.25, en: 0.20, mixed: 0.10}
+  alpha: 0.5
+  source_cap: 0.6
+  min_label_mentions: 5000
+  max_upsample: 5.0
+  negative_share: 0.25
+  # The fixture pools are a few sentences each, so real buckets undershoot and synthetic data fills them.
+  # The spec cap (0.40) would be infeasible here; the default config keeps it.
+  synthetic_cap: 0.90
+  seed: 13
+dev_fraction: 0.05

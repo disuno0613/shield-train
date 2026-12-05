@@ -1,0 +1,13 @@
+Kalmara	location-city
+hosted	O
+Orbita	organization-company
+Corp	organization-company
+summit	O
+.	O
+
+Sess	person-artist
+spoke	O
+to	O
+Tarvan	person-other
+.	O
+

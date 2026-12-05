@@ -1,0 +1,6 @@
+T1	ORGANIZATION 0 19	Компания ТоргСервис
+T2	PERSON 27 38	Анну Белову
+T3	DATE 39 56	3 марта 2021 года
+T4	MONEY 60 77	12 000 000 рублей
+T5	PERSON 98 110	Игорь Лаптев
+R1	Owner Arg1:T1 Arg2:T3
