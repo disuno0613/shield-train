@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from qshield import cli
@@ -181,3 +182,27 @@ def test_build_unlabeled_dataset_dir_writes_pullable_manifest(tmp_path, monkeypa
     assert set(files) == {"unlabeled.jsonl"}
     assert files["unlabeled.jsonl"]["size"] == (out_dir / "unlabeled.jsonl").stat().st_size
     assert files["unlabeled.jsonl"]["sha256"] == hashlib.sha256((out_dir / "unlabeled.jsonl").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("with_dev,with_test", [(False, True), (True, False)])
+def test_build_unlabeled_refuses_incomplete_eval_files(tmp_path, monkeypatch, with_dev, with_test):
+    from qshield.data.schema import write_jsonl
+
+    dataset = tmp_path / "dataset"
+    if with_dev:
+        write_jsonl(dataset / "dev.jsonl", [_held_out_example("held out dev text")])
+    if with_test:
+        write_jsonl(dataset / "test_kaznerd.jsonl", [_held_out_example("held out test text")])
+
+    called = []
+    monkeypatch.setattr(cli, "build_unlabeled", lambda *a, **k: called.append(a))
+    out_root = tmp_path / "output"
+    r = runner.invoke(
+        app,
+        ["build-unlabeled", SMOKE, "--dataset-dir", str(dataset), "--out-root", str(out_root), "--version", "u1"],
+    )
+
+    assert r.exit_code == 1
+    assert "dev.jsonl and at least one test_*.jsonl" in r.output
+    assert called == []
+    assert not (out_root / "u1" / "unlabeled.jsonl").exists()

@@ -309,3 +309,26 @@ def _remote_matches(client: Any, bucket: str, key: str, size: int, digest: str) 
             return False
         raise
     return head["ContentLength"] == size and head.get("Metadata", {}).get("sha256") == digest
+
+
+CACHE_MARKER = ".keep"
+
+
+def init_cache(s: AwsSettings, s3: Any = None) -> bool:
+    """Create an empty ``<cache_prefix>/.keep`` so the first ``build-dataset`` has a non-empty cache input.
+
+    SageMaker fails a Processing job whose S3Prefix input matches no objects, and the LLM cache is empty on
+    the first run. Returns True if the marker was written, False if it already exists. Re-running is safe.
+    """
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    key = f"{s.cache_prefix}/{CACHE_MARKER}"
+    try:
+        client.head_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        if not _is_not_found(exc):
+            raise
+    else:
+        return False
+    client.put_object(Bucket=bucket, Key=key, Body=b"")
+    return True

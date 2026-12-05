@@ -59,12 +59,21 @@ BUILD_COMMAND = [
 ]
 
 
+INPUT_PREFIX_OBJECTS = ("raw/corpus.jsonl", "cache/llm/.keep", "datasets/qshield-ner/v1/train.jsonl")
+
+
 @pytest.fixture(autouse=True)
 def s3_bucket():
-    """Every test runs against an empty moto S3 bucket, so no preflight call can reach real AWS."""
+    """Every test runs against a moto S3 bucket, so no preflight call can reach real AWS.
+
+    The bucket holds one object under each input prefix the specs use, as a configured account would. Tests
+    that check the empty-input problem delete them.
+    """
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
         client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})
+        for key in INPUT_PREFIX_OBJECTS:
+            client.put_object(Bucket=BUCKET, Key=key, Body=b"x")
         yield client
 
 
@@ -461,6 +470,37 @@ def test_preflight_existing_dataset_version(s, s3_bucket):
     assert len(problems) == 1
     assert "v1" in problems[0]
     assert "immutable" in problems[0]
+
+
+def test_preflight_flags_empty_raw_and_cache_prefixes(s, s3_bucket):
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+    s3_bucket.delete_object(Bucket=BUCKET, Key="raw/corpus.jsonl")
+    s3_bucket.delete_object(Bucket=BUCKET, Key="cache/llm/.keep")
+
+    problems = preflight(make_spec(), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr, s3=s3_bucket)
+
+    assert len(problems) == 2
+    raw = next(p for p in problems if "input raw" in p)
+    cache = next(p for p in problems if "input cache" in p)
+    assert "s3://qs-test-bucket/raw/" in raw
+    assert "qshield raw push" in raw
+    assert "s3://qs-test-bucket/cache/llm/" in cache
+    assert "qshield aws init-cache" in cache
+
+
+def test_preflight_flags_unpublished_dataset_input(s, s3_bucket):
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(SPOT_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+    s3_bucket.delete_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl")
+
+    problems = preflight(make_training_spec(), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr, s3=s3_bucket)
+
+    assert len(problems) == 1
+    assert "input train (dataset:v1)" in problems[0]
+    assert "publish dataset v1 first" in problems[0]
 
 
 def test_preflight_dataset_output_needs_version(s):

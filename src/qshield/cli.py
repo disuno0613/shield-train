@@ -28,6 +28,7 @@ from qshield.aws.jobs import (
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
+    init_cache,
     InvalidVersionError,
     ManifestError,
     VersionExistsError,
@@ -128,7 +129,15 @@ def build_unlabeled_cmd(
     """Write the unlabeled corpus next to a built dataset, excluding every dev and test text."""
     cfg = load_build_config(config, **_build_overrides(raw_root, out_root, version))
     source_dir = dataset_dir if dataset_dir is not None else cfg.out_root / cfg.version
-    eval_files = [source_dir / "dev.jsonl", *sorted(source_dir.glob("test_*.jsonl"))]
+    test_files = sorted(source_dir.glob("test_*.jsonl"))
+    if not (source_dir / "dev.jsonl").is_file() or not test_files:
+        _fail(
+            ValueError(
+                f"{source_dir} must hold dev.jsonl and at least one test_*.jsonl: without them the unlabeled corpus "
+                "could contain dev or test text"
+            )
+        )
+    eval_files = [source_dir / "dev.jsonl", *test_files]
     exclude = {text_hash(ex.text) for path in eval_files for ex in read_jsonl(path)}
     out_dir = cfg.out_root / cfg.version
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -181,6 +190,16 @@ def fetch_cmd(
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from None
         typer.echo(f"wrote {out}")
+
+
+@aws_app.command("init-cache")
+def init_cache_cmd() -> None:
+    """Create the empty LLM cache marker so the first build-dataset can start. Safe to re-run."""
+    try:
+        created = init_cache(AwsSettings.load())
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo("created cache marker" if created else "cache marker already exists")
 
 
 @aws_app.command("sync-outputs")

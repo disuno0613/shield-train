@@ -506,6 +506,33 @@ def _find_quota(quotas: Any, name: str) -> float | None:
         params = {"ServiceCode": "sagemaker", "NextToken": token}
 
 
+def _input_location(alias: str, s: AwsSettings) -> tuple[str, str]:
+    """The (bucket, key prefix) an input alias reads from."""
+    uri = _remote_input(alias, s)
+    bucket, _, prefix = uri[len("s3://") :].partition("/")
+    return bucket, prefix
+
+
+def _empty_input_problems(spec: JobSpec, s: AwsSettings, s3: Any) -> list[str]:
+    """One problem per input whose S3 prefix holds no objects: SageMaker refuses to start such a job."""
+    if not spec.inputs:
+        return []
+    client = s3 if s3 is not None else s.session().client("s3")
+    problems: list[str] = []
+    for name, alias in spec.inputs.items():
+        bucket, prefix = _input_location(alias, s)
+        listed = client.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1)
+        if listed.get("KeyCount", 0) == 0:
+            if alias == "raw":
+                hint = "run qshield raw push"
+            elif alias == "cache":
+                hint = "run qshield aws init-cache"
+            else:
+                hint = f"publish dataset {alias.split(':', 1)[-1]} first"
+            problems.append(f"input {name} ({alias}) has no objects under s3://{bucket}/{prefix}: {hint}")
+    return problems
+
+
 def preflight(
     spec: JobSpec,
     s: AwsSettings,
@@ -551,6 +578,7 @@ def preflight(
                 f"dataset version {version} already exists in S3; versions are immutable: choose a new dataset_version"
             )
 
+    problems.extend(_empty_input_problems(spec, s, s3))
     problems.extend(_credential_findings(spec))
     return problems
 
