@@ -442,3 +442,14 @@ def test_bedrock_counts_truncated_replies_and_tokens():
     assert client.complete("sys", "usr") == ""
     assert client.complete("sys", "usr") == '{"text": "whole"}'
     assert client.counters() == {"llm_truncated": 1, "llm_input_tokens": 150, "llm_output_tokens": 4126}
+
+
+def test_bedrock_client_builds_pool_and_timeouts_from_argument(monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.delenv("AWS_PROFILE", raising=False)  # an empty value is read as a profile name
+    client = BedrockClient("m", "eu-central-1", max_pool_connections=32)
+    config = client._client.meta.config
+    assert config.max_pool_connections == 32
+    assert config.read_timeout == 300
+    assert config.connect_timeout == 10

@@ -25,7 +25,7 @@ llm:
   train_topics: [banking, telecom, HR and recruitment, real estate, government services, healthcare, logistics, retail orders, education, legal contracts, insurance, tax]
   test_styles: [forum post, SMS-style note, meeting minutes, job application cover note]
   test_topics: [travel bookings, utilities, car rental, library services, municipal permits]
-  concurrency: 8
+  concurrency: 32
   cache_dir: data/cache/llm
   max_error_rate: 0.02
   min_calls_for_rate: 50

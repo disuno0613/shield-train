@@ -265,4 +265,22 @@ def test_resolved_bedrock_client_gets_configured_model_region_and_max_tokens(mon
     cfg = load_build_config(Path("configs/dataset/smoke-llm.yaml"))
     cfg.llm = dataclasses.replace(cfg.llm, max_tokens=777)
     build_module._resolve_llm_client(cfg, None)
-    assert calls == [{"model_id": "global.amazon.ergo-1.0", "region": "eu-central-1", "max_tokens": 777}]
+    assert calls == [
+        {"model_id": "global.amazon.ergo-1.0", "region": "eu-central-1", "max_tokens": 777, "max_pool_connections": 10}
+    ]
+
+
+def test_resolved_bedrock_client_pool_follows_concurrency(monkeypatch):
+    calls = []
+
+    class Recorder:
+        def __init__(self, model_id, region, **kwargs):
+            calls.append(kwargs["max_pool_connections"])
+
+    monkeypatch.setattr(build_module, "BedrockClient", Recorder)
+    cfg = load_build_config(Path("configs/dataset/smoke-llm.yaml"))
+    cfg.llm = dataclasses.replace(cfg.llm, concurrency=32)
+    build_module._resolve_llm_client(cfg, None)
+    cfg.llm = dataclasses.replace(cfg.llm, concurrency=4)
+    build_module._resolve_llm_client(cfg, None)
+    assert calls == [32, 10]

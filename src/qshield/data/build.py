@@ -299,7 +299,12 @@ def _resolve_llm_client(cfg: BuildConfig, llm_client: LLMClient | None) -> LLMCl
         return llm_client
     if cfg.llm.model_id is None:
         raise ValueError(_LLM_MISSING_MODEL)
-    return BedrockClient(cfg.llm.model_id, cfg.llm.region, max_tokens=cfg.llm.max_tokens)
+    return BedrockClient(
+        cfg.llm.model_id,
+        cfg.llm.region,
+        max_tokens=cfg.llm.max_tokens,
+        max_pool_connections=max(10, cfg.llm.concurrency),
+    )
 
 
 def _usage(meter: BedrockClient | None) -> dict[str, int]:

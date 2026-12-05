@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from qshield.data.schema import Example, Span
@@ -419,9 +420,15 @@ class BedrockClient:
         base_delay: float = 1.0,
         max_tokens: int = 4096,
         uniform: Callable[[float, float], float] = random.uniform,
+        max_pool_connections: int = 10,
     ) -> None:
         self.model_id = model_id
-        self._client = client if client is not None else boto3.client("bedrock-runtime", region_name=region)
+        if client is None:
+            # Pool sized to the caller's concurrency. Botocore keeps its own retries: they cover connection
+            # drops and read timeouts, which the loop in ``complete`` does not catch.
+            config = Config(max_pool_connections=max_pool_connections, read_timeout=300, connect_timeout=10)
+            client = boto3.client("bedrock-runtime", region_name=region, config=config)
+        self._client = client
         self._sleep = sleep
         self._uniform = uniform
         self.max_retries = max_retries
