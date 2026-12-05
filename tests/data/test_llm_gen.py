@@ -59,6 +59,39 @@ def test_unlabelled_value_is_found_but_not_labelled():
     assert [(text[s.start:s.end], s.label) for s in spans] == [("990621412497", "NUM_ID")]
 
 
+def test_labelled_inside_unlabelled_returns_none():
+    text = "Почта 990621412497@mail.kz, ИИН 990621412497"
+    assert recover_spans(text, [(None, "990621412497@mail.kz"), ("NUM_ID", "990621412497")]) is None
+
+
+def test_partial_overlap_between_labelled_values_returns_none():
+    text = "Счёт KZ12 3456 7890 и 3456 7890"
+    assert recover_spans(text, [("NUM_ID", "KZ12 3456"), ("NUM_ID", "3456 7890")]) is None
+
+
+def test_iin_inside_iban_longer_value_wins():
+    text = "Счёт KZ99990621412497 для 990621412497"
+    spans = recover_spans(text, [("NUM_ID", "KZ99990621412497"), ("NUM_ID", "990621412497")])
+    assert [(text[s.start:s.end], s.label) for s in spans] == [
+        ("KZ99990621412497", "NUM_ID"), ("990621412497", "NUM_ID"),
+    ]
+    assert spans[1].start == text.rindex("990621412497")
+
+
+def test_iin_inside_iban_sample_kept():
+    text = "Счёт KZ99990621412497 для 990621412497"
+    spec = PromptSpec("ru", "chat", "bank", [("NUM_ID", "KZ99990621412497"), ("NUM_ID", "990621412497")])
+    examples = list(generate(Fake(f'{{"text": "{text}"}}'), [spec], random.Random(0)))
+    assert len(examples) == 1 and generate.stats.kept == 1 and generate.stats.overlap == 0
+
+
+def test_generate_counts_overlap_drops():
+    spec = PromptSpec("ru", "chat", "bank", [(None, "990621412497@mail.kz"), ("NUM_ID", "990621412497")])
+    fake = Fake('{"text": "Почта 990621412497@mail.kz, ИИН 990621412497"}')
+    assert list(generate(fake, [spec], random.Random(0))) == []
+    assert generate.stats.overlap == 1 and generate.stats.missing_values == 0
+
+
 def test_missing_unlabelled_value_returns_none():
     assert recover_spans("Почта other@x.kz", [(None, "mail@x.kz")]) is None
 

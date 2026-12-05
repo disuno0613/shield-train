@@ -68,6 +68,7 @@ class GenerateStats:
     kept: int = 0
     bad_json: int = 0
     missing_values: int = 0
+    overlap: int = 0
     misaligned: int = 0
 
 
@@ -85,32 +86,57 @@ def build_request(spec: PromptSpec) -> tuple[str, str]:
     return _SYSTEM, user
 
 
+def _recover(text: str, values: list[tuple[str | None, str]]) -> tuple[list[Span] | None, str]:
+    """Return ``(spans, "ok")``, or ``(None, "missing")`` or ``(None, "overlap")`` (R26)."""
+    occurrences: list[tuple[int, int, int, str | None]] = []
+    for order, (label, value) in enumerate(values):
+        if not value:
+            return None, "missing"
+        found = [m.span() for m in re.finditer(re.escape(value), text)]
+        if not found:
+            return None, "missing"
+        occurrences.extend((start, end, order, label) for start, end in found)
+
+    unlabelled = [(start, end) for start, end, _, label in occurrences if label is None]
+    labelled = sorted(
+        (c for c in occurrences if c[3] is not None),
+        key=lambda c: (-(c[1] - c[0]), c[2], c[0]),
+    )
+    accepted: list[tuple[int, int, str]] = []
+    for start, end, _, label in labelled:
+        # R26: any overlap with an unlabelled occurrence drops the sample, unless the unlabelled
+        # occurrence lies strictly inside this labelled one. Otherwise an entity would be left
+        # partly unlabelled.
+        for u_start, u_end in unlabelled:
+            if u_start < end and start < u_end:
+                unlabelled_inside_labelled = (
+                    start <= u_start and u_end <= end and (u_start, u_end) != (start, end)
+                )
+                if not unlabelled_inside_labelled:
+                    return None, "overlap"
+        overlapping = [a for a in accepted if a[0] < end and start < a[1]]
+        if not overlapping:
+            accepted.append((start, end, label))
+        elif all(a[0] <= start and end <= a[1] for a in overlapping):
+            # Fully inside a longer labelled occurrence: the longer value wins.
+            continue
+        else:
+            return None, "overlap"
+    spans = sorted(
+        (Span(start, end, label) for start, end, label in accepted),
+        key=lambda sp: (sp.start, sp.end),
+    )
+    return spans, "ok"
+
+
 def recover_spans(text: str, values: list[tuple[str | None, str]]) -> list[Span] | None:
     """Find every occurrence of every value in ``text`` and return the labelled spans.
 
-    Returns None if any value does not occur. Overlapping occurrences are resolved in favour of the
-    longer value, then the earlier value in the list. Values with label None must occur but produce
-    no span.
+    Returns None if any value does not occur, or on an overlap that would leave an entity partly
+    unlabelled (R26). A labelled value fully inside a longer labelled one is dropped in favour of the
+    longer one. Values with label None must occur but produce no span.
     """
-    candidates: list[tuple[int, int, int, str | None]] = []
-    for order, (label, value) in enumerate(values):
-        if not value:
-            return None
-        found = [m.span() for m in re.finditer(re.escape(value), text)]
-        if not found:
-            return None
-        candidates.extend((start, end, order, label) for start, end in found)
-
-    candidates.sort(key=lambda c: (-(c[1] - c[0]), c[2], c[0]))
-    accepted: list[tuple[int, int, str | None]] = []
-    for start, end, _, label in candidates:
-        if any(start < a_end and a_start < end for a_start, a_end, _ in accepted):
-            continue
-        accepted.append((start, end, label))
-    return sorted(
-        (Span(start, end, label) for start, end, label in accepted if label is not None),
-        key=lambda sp: (sp.start, sp.end),
-    )
+    return _recover(text, values)[0]
 
 
 def _parse_text(raw: str) -> str | None:
@@ -137,9 +163,12 @@ def _generate(
         if text is None:
             stats.bad_json += 1
             continue
-        spans = recover_spans(text, spec.values)
+        spans, reason = _recover(text, spec.values)
         if spans is None:
-            stats.missing_values += 1
+            if reason == "overlap":
+                stats.overlap += 1
+            else:
+                stats.missing_values += 1
             continue
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
         try:
