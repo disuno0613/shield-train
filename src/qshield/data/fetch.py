@@ -1,7 +1,7 @@
 """Download raw NER corpora and normalise them into the layouts the loaders read.
 
-``fetch`` downloads a source into ``raw_root/_staging/<source>`` and then writes
-the loader layout to ``raw_root/<source>``:
+``fetch`` downloads a source into ``raw_root/_staging/<source>``, writes the loader layout to
+``raw_root/<source>`` and then removes the staging copy:
 
 - conll2003: ``<split>/*.parquet`` (copied as-is)
 - fewnerd: ``<split>.txt`` with ``token<TAB>coarse-fine`` lines (fine label names
@@ -29,6 +29,8 @@ import pyarrow as pa
 import pyarrow.ipc
 import pyarrow.parquet as pq
 from huggingface_hub import snapshot_download
+
+from qshield.data.raw_manifest import write_manifest
 
 _SPLITS = ("train", "validation", "test")
 
@@ -118,6 +120,11 @@ def fetch(source: str, raw_root: Path, token: str | None) -> Path:
 
     _verify_sha256(source, staging, spec.sha256)
     _NORMALIZERS[source](staging, out_dir)
+    # The staging copy is not part of the loader layout, and a fetch job uploads everything under raw_root.
+    shutil.rmtree(staging)
+    if not any(staging.parent.iterdir()):
+        staging.parent.rmdir()
+    write_manifest(raw_root)
     return out_dir
 
 

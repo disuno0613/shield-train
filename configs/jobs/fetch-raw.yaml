@@ -1,0 +1,20 @@
+# Raw corpora fetched on SageMaker straight into S3 under raw/. No inputs. The job downloads the five sources from the
+# Hub and GitHub, normalises them to the loader layout, and uploads that layout to s3://<bucket>/raw/. kaznerd is
+# gated: the job reads the HF token from Secrets Manager itself (QSHIELD_HF_SECRET_ID), never from the job env.
+name: fetch-raw
+kind: processing
+image: cpu
+instance_type: ml.m5.xlarge
+volume_gb: 50
+max_runtime_s: 7200
+outputs:
+  raw: raw
+command:
+  - fetch
+  - collection3
+  - conll2003
+  - fewnerd
+  - kaznerd
+  - nerel
+  - --raw-root
+  - "{output:raw}"

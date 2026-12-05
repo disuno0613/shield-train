@@ -184,7 +184,8 @@ def test_raw_push_skips_unchanged(tmp_path, settings, aws):
     )
 
     first = push_raw(raw, settings, s3=aws)
-    assert len(puts) == 2 and len(first.transferred) == 2
+    # Two data files and the manifest. The manifest is not counted in the report.
+    assert len(puts) == 3 and len(first.transferred) == 2
 
     puts.clear()
     second = push_raw(raw, settings, s3=aws)
@@ -481,3 +482,91 @@ def test_cli_dataset_verify_exit_codes(monkeypatch, tmp_path, settings, aws):
     assert "problem: dev.jsonl: listed in stats.json but missing from S3" in bad.output
     assert "do not reuse this version" in bad.output
     assert "Traceback" not in bad.output
+
+
+def test_raw_push_writes_manifest_and_uploads_it(tmp_path, settings, aws):
+    from qshield.aws.storage import push_raw
+
+    raw = tmp_path / "raw"
+    (raw / "conll").mkdir(parents=True)
+    (raw / "conll" / "a.txt").write_text("alpha", encoding="utf-8")
+    (raw / "b.txt").write_text("beta", encoding="utf-8")
+
+    report = push_raw(raw, settings, s3=aws)
+
+    expected = {
+        "conll/a.txt": {"sha256": hashlib.sha256(b"alpha").hexdigest(), "size": 5},
+        "b.txt": {"sha256": hashlib.sha256(b"beta").hexdigest(), "size": 4},
+    }
+    assert json.loads((raw / "_manifest.json").read_text(encoding="utf-8")) == expected
+    assert "raw/_manifest.json" in keys(aws)
+    assert sorted(report.transferred) == ["raw/b.txt", "raw/conll/a.txt"]
+
+
+def test_raw_pull_verifies_against_manifest(tmp_path, settings, aws):
+    from qshield.aws.storage import pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    dest = tmp_path / "pulled"
+
+    report = pull_raw(settings, dest, s3=aws)
+
+    assert (dest / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert json.loads((dest / "_manifest.json").read_text(encoding="utf-8"))["a.txt"]["size"] == 5
+    assert report.transferred == ["raw/a.txt"]
+
+
+def test_raw_pull_detects_body_corrupted_without_metadata(tmp_path, settings, aws):
+    """Only the manifest can catch this: the object has no sha256 metadata, so the old check would pass it."""
+    from qshield.aws.storage import ManifestError, pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    aws.put_object(Bucket=BUCKET, Key="raw/a.txt", Body=b"tampered")
+    dest = tmp_path / "pulled"
+
+    with pytest.raises(ManifestError, match="a.txt"):
+        pull_raw(settings, dest, s3=aws)
+
+    assert not (dest / "a.txt").exists()
+
+
+def test_raw_pull_detects_manifest_disagreeing_with_body(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    manifest = {"a.txt": {"sha256": hashlib.sha256(b"other").hexdigest(), "size": 5}}
+    aws.put_object(Bucket=BUCKET, Key="raw/_manifest.json", Body=json.dumps(manifest).encode())
+
+    with pytest.raises(ManifestError, match="a.txt"):
+        pull_raw(settings, tmp_path / "pulled", s3=aws)
+
+
+def test_raw_pull_refuses_file_missing_from_manifest(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    aws.put_object(Bucket=BUCKET, Key="raw/extra.txt", Body=b"x")
+
+    with pytest.raises(ManifestError, match="extra.txt"):
+        pull_raw(settings, tmp_path / "pulled", s3=aws)
+
+
+def test_raw_pull_without_manifest_falls_back_to_metadata(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, pull_raw
+
+    aws.put_object(Bucket=BUCKET, Key="raw/a.txt", Body=b"alpha", Metadata={"sha256": "0" * 64})
+
+    with pytest.raises(ManifestError):
+        pull_raw(settings, tmp_path / "pulled", s3=aws)

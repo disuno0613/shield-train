@@ -307,3 +307,31 @@ def test_collection3_download_with_matching_sha256_is_accepted(monkeypatch, tmp_
 
     out = fetch("collection3", tmp_path / "raw", token=None)
     assert (out / "train.txt").exists()
+
+
+def test_fetch_leaves_no_staging_under_raw_root(monkeypatch, tmp_path):
+    """The staging copy is removed after normalising, so only the loader layout is under raw_root.
+
+    A fetch job uploads everything under its output directory, so staging must not survive."""
+    monkeypatch.setattr(fetch_mod, "snapshot_download", FakeSnapshot(_build_fewnerd))
+    raw_root = tmp_path / "raw"
+
+    out = fetch("fewnerd", raw_root, token=None)
+
+    assert out == raw_root / "fewnerd"
+    assert (out / "train.txt").is_file()
+    assert not (raw_root / "_staging").exists()
+
+
+def test_fetch_writes_raw_manifest_for_every_file(monkeypatch, tmp_path):
+    """_manifest.json at raw_root lists every file left under raw_root, with its sha256 and size."""
+    monkeypatch.setattr(fetch_mod, "snapshot_download", FakeSnapshot(_build_fewnerd))
+    raw_root = tmp_path / "raw"
+    fetch("fewnerd", raw_root, token=None)
+
+    manifest = json.loads((raw_root / "_manifest.json").read_text(encoding="utf-8"))
+    on_disk = sorted(p.relative_to(raw_root).as_posix() for p in raw_root.rglob("*") if p.is_file())
+    assert sorted(manifest) == [rel for rel in on_disk if rel != "_manifest.json"]
+    for rel, info in manifest.items():
+        path = raw_root / rel
+        assert info == {"sha256": _sha256(path), "size": path.stat().st_size}

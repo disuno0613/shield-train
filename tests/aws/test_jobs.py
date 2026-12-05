@@ -322,6 +322,42 @@ def test_request_processing_shape(s):
     assert "TrainingJobName" not in request
 
 
+RAW_FETCH_COMMAND = ["fetch", "conll2003", "--raw-root", "{output:raw}"]
+
+
+def test_output_alias_raw_is_accepted():
+    spec = make_spec(inputs={}, outputs={"raw": "raw"}, dataset_version=None, command=list(RAW_FETCH_COMMAND))
+
+    assert spec.outputs == {"raw": "raw"}
+
+
+def test_placeholder_raw_output_resolves(s):
+    spec = make_spec(inputs={}, outputs={"raw": "raw"}, dataset_version=None, command=list(RAW_FETCH_COMMAND))
+
+    assert resolve_command(spec, s)[-1] == "/opt/ml/processing/output/raw"
+    assert resolve_command(spec, local=True)[-1] == "data/raw"
+
+
+def test_request_raw_output_uploads_to_raw_prefix(s):
+    spec = make_spec(inputs={}, outputs={"raw": "raw"}, dataset_version=None, command=list(RAW_FETCH_COMMAND))
+
+    request = build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+
+    (output,) = request["ProcessingOutputConfig"]["Outputs"]
+    assert output["OutputName"] == "raw"
+    assert output["S3Output"]["S3Uri"] == f"s3://{BUCKET}/raw/"
+    assert output["S3Output"]["LocalPath"] == "/opt/ml/processing/output/raw"
+    assert output["S3Output"]["S3UploadMode"] == "EndOfJob"
+    assert "ProcessingInputs" not in request
+
+
+def test_raw_output_is_not_a_dataset_output_so_no_version_needed(s):
+    spec = make_spec(inputs={}, outputs={"raw": "raw"}, dataset_version=None, command=list(RAW_FETCH_COMMAND))
+
+    assert spec.dataset_version is None
+    assert build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+
+
 def test_request_processing_continuous_output(s):
     spec = make_spec(continuous_outputs=["dataset"])
 
@@ -485,7 +521,7 @@ def test_preflight_flags_empty_raw_and_cache_prefixes(s, s3_bucket):
     raw = next(p for p in problems if "input raw" in p)
     cache = next(p for p in problems if "input cache" in p)
     assert "s3://qs-test-bucket/raw/" in raw
-    assert "qshield raw push" in raw
+    assert "qshield launch configs/jobs/fetch-raw.yaml" in raw
     assert "s3://qs-test-bucket/cache/llm/" in cache
     assert "qshield aws init-cache" in cache
 
@@ -773,7 +809,7 @@ def test_load_valid_yaml(tmp_path):
         ({"env": {"N": 3}}, "string"),
         ({"env": {"AWS_REGION": "eu-west-1"}}, "set by the launcher"),
         ({"inputs": {"raw": "s3lol"}}, "alias"),
-        ({"outputs": {"dataset": "raw"}}, "alias"),
+        ({"outputs": {"dataset": "nope"}}, "alias"),
         ({"dataset_version": "../evil"}, "version"),
         ({"max_runtime_s": 0}, "max_runtime_s"),
         ({"continuous_outputs": ["missing"]}, "continuous_outputs"),

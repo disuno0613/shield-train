@@ -245,11 +245,11 @@ def _check_named_aliases(mapping: Any, label: str, where: str, *, output: bool) 
 
 
 def _alias_ok(alias: str, *, output: bool) -> bool:
-    """Input aliases: raw, cache, dataset:<version>, s3://. Output aliases: dataset, cache, s3://."""
+    """Input aliases: raw, cache, dataset:<version>, s3://. Output aliases: raw, dataset, cache, s3://."""
     if alias.startswith("s3://"):
         return len(alias) > len("s3://")
     if output:
-        return alias in ("dataset", "cache")
+        return alias in ("raw", "dataset", "cache")
     if alias in ("raw", "cache"):
         return True
     if alias.startswith("dataset:"):
@@ -331,6 +331,8 @@ def _local_input(alias: str) -> str:
 
 
 def _local_output(alias: str) -> str:
+    if alias == "raw":
+        return "data/raw"
     if alias == "dataset":
         return "data/"
     if alias == "cache":
@@ -357,6 +359,8 @@ def _remote_input(alias: str, s: AwsSettings) -> str:
 def _remote_output(alias: str, s: AwsSettings) -> str:
     if alias.startswith("s3://"):
         return alias
+    if alias == "raw":
+        return f"s3://{_bucket(s)}/{s.raw_prefix}/"
     if alias == "dataset":
         return f"s3://{_bucket(s)}/{s.dataset_prefix}/"
     return f"s3://{_bucket(s)}/{s.cache_prefix}/"
@@ -524,7 +528,7 @@ def _empty_input_problems(spec: JobSpec, s: AwsSettings, s3: Any) -> list[str]:
         listed = client.list_objects_v2(Bucket=bucket, Prefix=prefix, MaxKeys=1)
         if listed.get("KeyCount", 0) == 0:
             if alias == "raw":
-                hint = "run qshield raw push"
+                hint = "run qshield launch configs/jobs/fetch-raw.yaml first"
             elif alias == "cache":
                 hint = "run qshield aws init-cache"
             else:

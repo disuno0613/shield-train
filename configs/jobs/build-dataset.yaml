@@ -1,4 +1,4 @@
-# Full labelled dataset build on SageMaker. Raw corpora come from S3 (qshield raw push); the LLM reply cache is
+# Full labelled dataset build on SageMaker. Raw corpora come from S3 (configs/jobs/fetch-raw.yaml); the LLM reply cache is
 # seeded from S3 and written back continuously, so re-runs reuse paid Bedrock calls.
 name: build-dataset
 kind: processing

@@ -19,6 +19,7 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 from qshield.aws.settings import AwsSettings, SettingsError
+from qshield.data.raw_manifest import MANIFEST_NAME, load_manifest, write_manifest
 
 STATS_NAME = "stats.json"
 CARD_NAME = "README.md"
@@ -325,13 +326,19 @@ def list_datasets(s: AwsSettings, s3: Any = None) -> list[str]:
 
 
 def push_raw(local: Path, s: AwsSettings, s3: Any = None) -> SyncReport:
-    """Upload ``local/**`` to ``<raw_prefix>/``, skipping files whose size and sha256 already match."""
+    """Upload ``local/**`` to ``<raw_prefix>/``, skipping files whose size and sha256 already match.
+
+    The ``_manifest.json`` written at the top of ``local`` is uploaded too. It is not counted in the report.
+    """
     client = _client(s, s3)
     bucket = _bucket(s)
     report = SyncReport()
     local = Path(local)
+    write_manifest(local)
     for path in sorted(p for p in local.rglob("*") if p.is_file()):
         rel = path.relative_to(local).as_posix()
+        if rel == MANIFEST_NAME:
+            continue
         key = (PurePosixPath(s.raw_prefix) / rel).as_posix()
         digest = _sha256(path)
         if _remote_matches(client, bucket, key, path.stat().st_size, digest):
@@ -339,17 +346,45 @@ def push_raw(local: Path, s: AwsSettings, s3: Any = None) -> SyncReport:
             continue
         client.upload_file(str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": digest}})
         report.transferred.append(key)
+    manifest_path = local / MANIFEST_NAME
+    manifest_key = f"{s.raw_prefix}/{MANIFEST_NAME}"
+    manifest_digest = _sha256(manifest_path)
+    if not _remote_matches(client, bucket, manifest_key, manifest_path.stat().st_size, manifest_digest):
+        client.upload_file(
+            str(manifest_path), bucket, manifest_key, ExtraArgs={"Metadata": {"sha256": manifest_digest}}
+        )
     return report
 
 
 def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
-    """Download ``<raw_prefix>/**`` into ``dest``, skipping files whose size and sha256 already match."""
+    """Download ``<raw_prefix>/**`` into ``dest``, skipping files that already match.
+
+    When ``<raw_prefix>/_manifest.json`` exists it is the reference: every file must be listed in it, every listed file
+    must be present, and each downloaded file must match its size and sha256. Without a manifest, each object's sha256
+    metadata is checked instead, as before.
+    """
     client = _client(s, s3)
     bucket = _bucket(s)
     root = f"{s.raw_prefix}/"
     dest = Path(dest)
     report = SyncReport()
-    for key, target in _plan_downloads(_list_keys(client, bucket, root), root, dest):
+    keys = _list_keys(client, bucket, root)
+    manifest_key = f"{root}{MANIFEST_NAME}"
+    manifest: dict[str, dict[str, Any]] | None = None
+    if manifest_key in keys:
+        manifest_target = _confined_target(dest, PurePosixPath(MANIFEST_NAME))
+        manifest_target.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, manifest_key, str(manifest_target))
+        manifest = _raw_manifest(manifest_target)
+        keys = [key for key in keys if key != manifest_key]
+    plan = _plan_downloads(keys, root, dest)
+    if manifest is not None:
+        _check_against_manifest(manifest, {key[len(root) :] for key, _ in plan})
+    for key, target in plan:
+        if manifest is not None:
+            rel = key[len(root) :]
+            _pull_listed(client, bucket, key, target, rel, manifest[rel], report)
+            continue
         head = client.head_object(Bucket=bucket, Key=key)
         digest = head.get("Metadata", {}).get("sha256")
         if target.is_file() and digest and _sha256(target) == digest and target.stat().st_size == head["ContentLength"]:
@@ -362,6 +397,42 @@ def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
             raise ManifestError(f"sha256 mismatch for {key}: downloaded body differs from object metadata")
         report.transferred.append(key)
     return report
+
+
+def _raw_manifest(path: Path) -> dict[str, dict[str, Any]]:
+    """The manifest at ``path``, with every listed name checked by ``_safe_rel``."""
+    try:
+        manifest = load_manifest(path)
+    except ValueError as exc:
+        raise ManifestError(str(exc)) from None
+    for rel in manifest:
+        _safe_rel(rel)
+    return manifest
+
+
+def _check_against_manifest(manifest: dict[str, dict[str, Any]], present: set[str]) -> None:
+    """Every listed file must be in S3, and every file in S3 must be listed. Raises ``ManifestError`` otherwise."""
+    missing = sorted(set(manifest) - present)
+    if missing:
+        raise ManifestError(f"{MANIFEST_NAME} lists {missing} but S3 does not hold them")
+    unlisted = sorted(present - set(manifest))
+    if unlisted:
+        raise ManifestError(f"{unlisted} in S3 are not listed in {MANIFEST_NAME}")
+
+
+def _pull_listed(
+    client: Any, bucket: str, key: str, target: Path, rel: str, info: dict[str, Any], report: SyncReport
+) -> None:
+    """Download ``key`` unless ``target`` already matches ``info``; verify the download against ``info``."""
+    if target.is_file() and target.stat().st_size == info["size"] and _sha256(target) == info["sha256"]:
+        report.skipped.append(key)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    client.download_file(bucket, key, str(target))
+    if target.stat().st_size != info["size"] or _sha256(target) != info["sha256"]:
+        target.unlink()
+        raise ManifestError(f"{rel} does not match {MANIFEST_NAME}: the object body differs from the manifest")
+    report.transferred.append(key)
 
 
 def _remote_matches(client: Any, bucket: str, key: str, size: int, digest: str) -> bool:

@@ -35,6 +35,7 @@ def test_all_job_configs_load():
         "build-dataset-smoke.yaml",
         "build-dataset-llm-smoke.yaml",
         "build-unlabeled.yaml",
+        "fetch-raw.yaml",
     }
     for path in paths:
         JobSpec.load(path)
@@ -117,3 +118,28 @@ def test_version_mismatch_rejected(tmp_path):
     bad.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(JobSpecError, match="does not match dataset_version v1"):
         JobSpec.load(bad)
+
+
+def test_fetch_raw_request_writes_raw_prefix(s):
+    spec = JobSpec.load(JOBS / "fetch-raw.yaml")
+    assert spec.kind == "processing"
+    assert spec.image == "cpu"
+    assert spec.inputs == {}
+    assert spec.outputs == {"raw": "raw"}
+    assert spec.max_runtime_s == 7200
+    assert spec.volume_gb == 50
+
+    command = resolve_command(spec, s)
+    assert command[:2] == ["fetch", "collection3"]
+    assert command[command.index("--raw-root") + 1] == "/opt/ml/processing/output/raw"
+
+    request = build_request(spec, s, IMAGE, NOW)
+    assert "ProcessingInputs" not in request
+    assert request["AppSpecification"]["ContainerEntrypoint"][:2] == ["qshield", "fetch"]
+    (output,) = request["ProcessingOutputConfig"]["Outputs"]
+    assert output["S3Output"]["S3Uri"] == "s3://qs-test-bucket/raw/"
+    assert output["S3Output"]["S3UploadMode"] == "EndOfJob"
+    assert request["ProcessingResources"]["ClusterConfig"]["InstanceType"] == "ml.m5.xlarge"
+    assert request["ProcessingResources"]["ClusterConfig"]["VolumeSizeInGB"] == 50
+    assert request["StoppingCondition"]["MaxRuntimeInSeconds"] == 7200
+    assert "HF_TOKEN" not in request["Environment"]

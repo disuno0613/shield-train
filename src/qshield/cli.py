@@ -180,7 +180,7 @@ def fetch_cmd(
         if fetch_data.SOURCES[source].gated:
             try:
                 if settings is None:
-                    settings = AwsSettings.load(require_outputs=False)
+                    settings = _fetch_settings()
                 token = get_hf_token(settings)
             except (SettingsError, SecretError) as exc:
                 typer.echo(f"error: {exc}", err=True)
@@ -328,6 +328,14 @@ def jobs_status(name: str) -> None:
     typer.echo(f"{name} ({state.kind}): {state.status}")
     if state.reason:
         typer.echo(f"reason: {state.reason}")
+
+
+def _fetch_settings() -> AwsSettings:
+    """Settings that resolve the HF token. Inside a SageMaker job they come from the environment: the baked-in
+    ``configs/aws.yaml`` names a local profile, which the job does not have."""
+    if os.environ.get("QSHIELD_BUCKET"):
+        return AwsSettings.from_env()
+    return AwsSettings.load(require_outputs=False)
 
 
 def _optional_settings() -> AwsSettings | None:

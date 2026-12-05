@@ -108,3 +108,32 @@ def test_fetch_gated_source_reports_secret_error_without_traceback(tmp_path, mon
     assert result.exit_code == 1
     assert "qshield/hf-token" in result.output
     assert "Traceback" not in result.output
+
+
+def test_fetch_inside_job_reads_token_from_secrets_manager(tmp_path, monkeypatch, no_repo_dotenv):
+    """Inside a SageMaker job only QSHIELD_* and AWS_REGION are set. The token comes from Secrets Manager.
+
+    The secret lives in moto, so nothing reaches AWS. HF_TOKEN is absent (conftest) and must stay absent.
+    """
+    import boto3
+    from moto import mock_aws
+
+    secret_id = "qshield/test-hf-token"
+    monkeypatch.setenv("QSHIELD_BUCKET", "qs-test-bucket")
+    monkeypatch.setenv("QSHIELD_HF_SECRET_ID", secret_id)
+    monkeypatch.setenv("AWS_REGION", "eu-central-1")
+    seen = []
+
+    def fake_fetch(source, raw_root, token):
+        seen.append((source, token, "HF_TOKEN" in os.environ))
+        return tmp_path / source
+
+    monkeypatch.setattr(cli.fetch_data, "fetch", fake_fetch)
+    with mock_aws():
+        sm = boto3.client("secretsmanager", region_name="eu-central-1")
+        sm.create_secret(Name=secret_id, SecretString="hf_jobtoken0123456")
+        result = runner.invoke(cli.app, ["fetch", "kaznerd", "--raw-root", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [("kaznerd", "hf_jobtoken0123456", False)]
+    assert "hf_jobtoken0123456" not in result.output
