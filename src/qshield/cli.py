@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from qshield.aws import image as image_mod
 from qshield.aws.image import KINDS, DirtyTreeError
+from qshield.aws.jobs import JobSpec, JobSpecError, LaunchError, PreflightError, describe_job, launch, preflight
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
@@ -42,6 +43,8 @@ raw_app = typer.Typer(help="Raw-data sync with S3.", no_args_is_help=True)
 app.add_typer(raw_app, name="raw")
 image_app = typer.Typer(help="CPU container image for SageMaker jobs.", no_args_is_help=True)
 app.add_typer(image_app, name="image")
+jobs_app = typer.Typer(help="SageMaker job status.", no_args_is_help=True)
+app.add_typer(jobs_app, name="jobs")
 
 # Failures that are reported as one ``error:`` line with exit code 1, never as a traceback.
 _CLI_ERRORS = (
@@ -51,6 +54,10 @@ _CLI_ERRORS = (
     ClientError,
     BotoCoreError,
     InvalidVersionError,
+    DirtyTreeError,
+    JobSpecError,
+    LaunchError,
+    PreflightError,
 )
 
 
@@ -219,6 +226,65 @@ def image_push(
     ) as exc:
         _fail(exc)
     typer.echo(f"pushed {uri}")
+
+
+@aws_app.command("check")
+def aws_check(
+    jobs: list[Path] = typer.Argument(..., help="Job spec YAML files to check."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Check the image as <sha>-dirty."),
+) -> None:
+    """Run the preflight checks for each JOB_YAML. Nothing is submitted."""
+    failed = False
+    try:
+        settings = AwsSettings.load()
+        tag = image_mod.image_tag(allow_dirty)
+        for path in jobs:
+            problems = preflight(JobSpec.load(path), settings, tag=tag)
+            if problems:
+                failed = True
+                typer.echo(f"{path}: {len(problems)} problem(s)")
+                for problem in problems:
+                    typer.echo(f"  - {problem}")
+            else:
+                typer.echo(f"{path}: ok")
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    if failed:
+        raise typer.Exit(1)
+
+
+@app.command("launch")
+def launch_cmd(
+    job: Path,
+    local: bool = typer.Option(False, "--local", help="Run the command on this machine instead of SageMaker."),
+    wait: bool = typer.Option(False, "--wait", help="Poll every 30 s and print status changes until the job ends."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Tag a dirty tree as <sha>-dirty."),
+) -> None:
+    """Submit the SageMaker job described by JOB_YAML, or run it with --local."""
+    try:
+        spec = JobSpec.load(job)
+        settings = AwsSettings.load(require_outputs=not local)
+        tag = None if local else image_mod.image_tag(allow_dirty)
+        result = launch(spec, settings, local=local, wait=wait, tag=tag, echo=typer.echo)
+    except (*_CLI_ERRORS, subprocess.CalledProcessError) as exc:
+        _fail(exc)
+    if local:
+        typer.echo(f"ran {spec.name} locally")
+    else:
+        typer.echo(f"submitted {result}")
+
+
+@jobs_app.command("status")
+def jobs_status(name: str) -> None:
+    """Print the status of the SageMaker job NAME."""
+    try:
+        settings = AwsSettings.load()
+        state = describe_job(name, settings.session().client("sagemaker", region_name=settings.region))
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    typer.echo(f"{name} ({state.kind}): {state.status}")
+    if state.reason:
+        typer.echo(f"reason: {state.reason}")
 
 
 def _fail(exc: Exception) -> NoReturn:
