@@ -1,6 +1,7 @@
 import os
 
 import pytest
+from botocore.exceptions import NoCredentialsError
 from typer.testing import CliRunner
 
 from qshield import cli
@@ -26,6 +27,55 @@ def test_dotenv_loader_sets_unset_values_and_prints_nothing(tmp_path, monkeypatc
     assert os.environ["OTHER"] == "plain"
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == ""
+
+
+@pytest.fixture
+def clean_environ(monkeypatch):
+    """Give the test its own copy of os.environ, so loader writes do not leak between tests."""
+    monkeypatch.setattr(cli.os, "environ", dict(os.environ))
+
+
+def test_dotenv_strips_utf8_bom(tmp_path, clean_environ):
+    env_file = tmp_path / ".env"
+    env_file.write_bytes("﻿HF_TOKEN=hf_bom\n".encode("utf-8"))
+
+    cli._load_dotenv(env_file)
+
+    assert os.environ["HF_TOKEN"] == "hf_bom"
+
+
+def test_dotenv_strips_inline_comment_from_unquoted_value(tmp_path, clean_environ):
+    env_file = tmp_path / ".env"
+    env_file.write_text("HF_TOKEN=hf_abc # note\nQUOTED=\"a # b\"\n", encoding="utf-8")
+
+    cli._load_dotenv(env_file)
+
+    assert os.environ["HF_TOKEN"] == "hf_abc"
+    assert os.environ["QUOTED"] == "a # b"
+
+
+def test_dotenv_does_not_override_preset_env(tmp_path, clean_environ):
+    os.environ["HF_TOKEN"] = "hf_preset"
+    env_file = tmp_path / ".env"
+    env_file.write_text("HF_TOKEN=hf_from_file\n", encoding="utf-8")
+
+    cli._load_dotenv(env_file)
+
+    assert os.environ["HF_TOKEN"] == "hf_preset"
+
+
+def test_sync_outputs_botocore_error_is_one_line(monkeypatch, no_repo_dotenv):
+    def fake_sync(*args, **kwargs):
+        raise NoCredentialsError()
+
+    monkeypatch.setattr(cli, "sync_outputs", fake_sync)
+
+    result = runner.invoke(cli.app, ["aws", "sync-outputs"])
+
+    assert result.exit_code == 1
+    assert result.output.startswith("error: ")
+    assert "Traceback" not in result.output
+    assert len(result.output.strip().splitlines()) == 1
 
 
 def test_fetch_resolves_token_only_for_gated_source(tmp_path, monkeypatch, no_repo_dotenv):

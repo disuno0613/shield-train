@@ -9,7 +9,7 @@ import random
 from pathlib import Path
 
 import typer
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
@@ -99,23 +99,23 @@ def sync_outputs_cmd(
     """Write the outputs of the CloudFormation stack to configs/aws.local.yaml."""
     try:
         base = AwsSettings.load(require_outputs=False)
-        settings = sync_outputs(
-            stack or base.stack_name,
-            base.region,
-            DEFAULT_CONFIG.parent / LOCAL_CONFIG_NAME,
-            cfn=base.session().client("cloudformation"),
-        )
-    except (SettingsError, ClientError) as exc:
+        local_path = DEFAULT_CONFIG.parent / LOCAL_CONFIG_NAME
+        settings = sync_outputs(stack or base.stack_name, base.region, local_path, profile=base.profile)
+    except (SettingsError, ClientError, BotoCoreError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
-    typer.echo(f"wrote {DEFAULT_CONFIG.parent / LOCAL_CONFIG_NAME} for stack {settings.stack_name}")
+    typer.echo(f"wrote {local_path} for stack {settings.stack_name}")
 
 
 def _load_dotenv(path: Path) -> None:
-    """Set KEY=VALUE pairs from ``path`` in ``os.environ`` where unset. Values are never printed."""
+    """Set KEY=VALUE pairs from ``path`` in ``os.environ`` where unset. Values are never printed.
+
+    The file is read as UTF-8 with an optional BOM. Quoted values keep their content; unquoted
+    values lose a trailing inline comment that starts at " #".
+    """
     if not path.is_file():
         return
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if line.startswith("export "):
             line = line[len("export ") :].lstrip()
@@ -123,8 +123,11 @@ def _load_dotenv(path: Path) -> None:
             continue
         key, _, value = line.partition("=")
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
+        quote = value[:1]
+        if quote in ("'", '"') and quote in value[1:]:
+            value = value[1 : value.index(quote, 1)]
+        else:
+            value = value.split(" #", 1)[0].strip()
         os.environ.setdefault(key.strip(), value)
 
 

@@ -3,6 +3,7 @@ import pytest
 import yaml
 from moto import mock_aws
 
+from qshield.aws import settings as settings_mod
 from qshield.aws.settings import AwsSettings, SettingsError, sync_outputs
 
 BASE = {
@@ -41,6 +42,56 @@ def _stack_template(outputs):
         "Resources": _RESOURCE,
         "Outputs": {key: {"Value": value} for key, value in outputs.items()},
     }
+
+
+def test_load_unknown_key_raises(tmp_path):
+    _write(tmp_path / "aws.yaml", {**BASE, "bukcet": "typo-bucket"})
+    _write(tmp_path / "aws.local.yaml", OUTPUTS)
+
+    with pytest.raises(SettingsError, match="bukcet"):
+        AwsSettings.load(tmp_path / "aws.yaml")
+
+
+def test_load_missing_region_raises(tmp_path):
+    _write(tmp_path / "aws.yaml", {k: v for k, v in BASE.items() if k != "region"})
+    _write(tmp_path / "aws.local.yaml", OUTPUTS)
+
+    with pytest.raises(SettingsError, match="region"):
+        AwsSettings.load(tmp_path / "aws.yaml")
+
+
+def test_empty_aws_profile_is_unset(tmp_path, monkeypatch):
+    _write(tmp_path / "aws.yaml", BASE)
+    _write(tmp_path / "aws.local.yaml", OUTPUTS)
+    monkeypatch.setenv("AWS_PROFILE", "")
+
+    assert AwsSettings.load(tmp_path / "aws.yaml").profile == "qshield"
+
+
+@pytest.mark.parametrize(("env_profile", "expected"), [("", "qshield"), ("other", "other")])
+def test_sync_outputs_default_client_uses_profile_session(tmp_path, monkeypatch, env_profile, expected):
+    calls = []
+
+    class FakeCfn:
+        def describe_stacks(self, StackName):
+            outputs = [{"OutputKey": k, "OutputValue": v} for k, v in TEMPLATE_OUTPUTS.items()]
+            return {"Stacks": [{"StackName": StackName, "Outputs": outputs}]}
+
+    class RecordingSession:
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+
+        def client(self, service_name):
+            assert service_name == "cloudformation"
+            return FakeCfn()
+
+    monkeypatch.setattr(settings_mod.boto3, "Session", RecordingSession)
+    monkeypatch.setenv("AWS_PROFILE", env_profile)
+
+    settings = sync_outputs("QShieldStack", "eu-central-1", tmp_path / "aws.local.yaml")
+
+    assert calls == [{"profile_name": expected, "region_name": "eu-central-1"}]
+    assert settings.profile == expected
 
 
 def test_load_merges_local_over_defaults(tmp_path):
