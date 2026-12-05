@@ -1,0 +1,53 @@
+# Context keywords for number classification. Matched as case-insensitive substrings
+# of the lower-cased context window. Values are lower-case; Kazakh, Russian and Latin forms.
+iin:
+  - иин
+  - жсн
+  - iin
+  - иин/бин
+  - бин
+phone:
+  - тел
+  - телефон
+  - моб
+  - phone
+  - call
+  - ұялы
+doc:
+  - удостоверение
+  - уд.л
+  - паспорт
+  - жеке куәлік
+  - passport
+  - id card
+account:
+  - счёт
+  - счет
+  - есеп шот
+  - шот
+  - account
+  - iban
+card:
+  - карта
+  - карт
+  - card
+  - карточка
+iban:
+  - iban
+  - айбан
+dob:
+  - родился
+  - родилась
+  - дата рождения
+  - д.р.
+  - туған
+  - туылған
+  - date of birth
+  - dob
+  - born
+contract:
+  - договор
+  - келісімшарт
+  - contract
+  - agreement
+  - "№"

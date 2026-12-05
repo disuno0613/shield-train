@@ -1,0 +1,13 @@
+# Operator and area prefixes (spec 5.1 step 4.5). Each pattern is matched with re.match
+# against the national significant number (the 10 digits after the country code 7 or the trunk 8).
+kz_mobile:
+  - '70[0-8]'
+  - '747'
+  - '75[0-9]'
+  - '76[0-4]'
+  - '771'
+  - '77[5-8]'
+kz_landline:
+  - '7[12]'
+ru_mobile:
+  - '9'
