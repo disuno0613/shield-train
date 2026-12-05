@@ -70,9 +70,19 @@ def test_build_command_platform_and_tag():
     assert argv[-1] == "."
 
 
+def test_gpu_kind_accepted():
+    run = FakeRun()
+    ref = image.build_image("gpu", "abc123", run=run)
+
+    assert ref == "qshield-gpu:abc123"
+    argv = run.calls[0]["argv"]
+    assert argv[argv.index("-f") + 1] == "docker/Dockerfile.gpu"
+    assert argv[argv.index("-t") + 1] == "qshield-gpu:abc123"
+
+
 def test_build_rejects_unknown_kind():
     with pytest.raises(ValueError):
-        image.build_image("gpu", "abc123", run=FakeRun())
+        image.build_image("tpu", "abc123", run=FakeRun())
 
 
 def test_clean_tree_gives_plain_sha(fake_git):
@@ -176,7 +186,7 @@ def test_cli_build_refuses_dirty_tree(fake_git, monkeypatch):
 
 
 def test_cli_rejects_unknown_kind():
-    result = runner.invoke(cli.app, ["image", "build", "gpu"])
+    result = runner.invoke(cli.app, ["image", "build", "tpu"])
     assert result.exit_code == 2
 
 

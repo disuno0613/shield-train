@@ -18,7 +18,7 @@ from botocore.exceptions import ClientError
 
 from qshield.aws.settings import AwsSettings, SettingsError
 
-KINDS = ("cpu",)
+KINDS = ("cpu", "gpu")
 PLATFORM = "linux/amd64"
 DOCKERIGNORE = Path(".dockerignore")
 _NOT_FOUND = "ImageNotFoundException"

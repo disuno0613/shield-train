@@ -7,12 +7,12 @@ WORKDIR /app
 
 # Dependencies first, so the layer is reused while only code changes.
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project --extra ml --extra torch-cpu
 
 COPY src ./src
 COPY resources ./resources
 COPY configs ./configs
 COPY tests/fixtures/raw ./tests/fixtures/raw
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra ml --extra torch-cpu
 
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
