@@ -1,3 +1,4 @@
+import inspect
 import dataclasses
 import json
 import random
@@ -244,6 +245,13 @@ def test_llm_stats_report_truncation_and_token_usage(tmp_path):
     assert train["bad_json"] == 1  # the truncated reply is dropped by the parse
     assert train["llm_input_tokens"] == 60
     assert train["llm_output_tokens"] == 30
+
+
+def test_config_and_client_defaults_agree_on_max_tokens():
+    from qshield.data.llm_gen import BedrockClient
+
+    default = inspect.signature(BedrockClient).parameters["max_tokens"].default
+    assert build_module.LLMConfig().max_tokens == default == 4096
 
 
 def test_resolved_bedrock_client_gets_configured_model_region_and_max_tokens(monkeypatch):

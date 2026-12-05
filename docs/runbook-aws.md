@@ -13,6 +13,9 @@ PowerShell and a bash form where the shells differ. Commands that are the same i
 | Bedrock full build (`build-dataset`, first run) | depends on Amazon Ergo pricing; estimate from the LLM smoke job's token usage before the full build |
 | Bedrock cached re-run (LLM reply cache hit) | about $0 |
 
+The `llm_input_tokens` and `llm_output_tokens` totals in `stats.json` cover fresh Bedrock calls only. Cache hits make
+no call and add nothing.
+
 The budget alarm is set to `budget_usd: 1000` in `infra/cdk.json`. No budget alarm is created unless
 `budget_email` is passed at deploy time (step 3).
 

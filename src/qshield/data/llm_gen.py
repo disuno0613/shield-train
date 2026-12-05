@@ -460,8 +460,13 @@ class BedrockClient:
             with self._lock:
                 self._input_tokens += int(usage.get("inputTokens", 0))
                 self._output_tokens += int(usage.get("outputTokens", 0))
-                if response.get("stopReason") == "max_tokens":
+                truncated = response.get("stopReason") == "max_tokens"
+                if truncated:
                     self._truncated += 1
+            if truncated:
+                # Blank, not the cut-off text: CachingClient never stores a blank reply, so a truncated reply
+                # is not replayed on rebuilds. The parse step drops it as bad JSON.
+                return ""
             content = response["output"]["message"]["content"]
             return "".join(block["text"] for block in content if "text" in block)
         raise AssertionError("unreachable")

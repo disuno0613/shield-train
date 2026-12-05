@@ -438,7 +438,7 @@ def test_bedrock_counts_truncated_replies_and_tokens():
         _reply('{"text": "whole"}', inp=50, out=30),
     ])
     client = BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None)
-    # A truncated reply is returned as text; the parse step drops it as bad JSON.
-    assert client.complete("sys", "usr") == '{"text": "cut'
+    # A truncated reply comes back blank, so the cache never stores it and the parse step drops it as bad JSON.
+    assert client.complete("sys", "usr") == ""
     assert client.complete("sys", "usr") == '{"text": "whole"}'
     assert client.counters() == {"llm_truncated": 1, "llm_input_tokens": 150, "llm_output_tokens": 4126}

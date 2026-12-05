@@ -196,3 +196,36 @@ def test_empty_cached_entry_is_a_miss(tmp_path):
     assert CachingClient(inner, tmp_path, "m").complete("s", "u") == '{"text": "fresh"}'
     assert inner.calls == 1
     assert json.loads(target.read_text(encoding="utf-8"))["response"] == '{"text": "fresh"}'
+
+
+def test_truncated_bedrock_reply_is_not_cached(tmp_path):
+    from qshield.data.llm_gen import BedrockClient
+
+    def reply(text, stop):
+        return {
+            "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+            "stopReason": stop,
+            "usage": {"inputTokens": 1, "outputTokens": 1},
+        }
+
+    class Runtime:
+        def __init__(self, replies):
+            self.replies = list(replies)
+            self.calls = 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            return self.replies.pop(0)
+
+    runtime = Runtime([reply('{"text": "cu', "max_tokens"), reply('{"text": "ok"}', "end_turn")])
+    inner = BedrockClient("m", "eu-central-1", client=runtime, sleep=lambda s: None)
+    client = CachingClient(inner, tmp_path / "cache", "m")
+
+    # The cut-off reply is blank, so it is returned but never written to the cache.
+    assert client.complete("sys", "usr") == ""
+    assert not list((tmp_path / "cache").rglob("*.json"))
+    # The next request for the same prompt calls Bedrock again instead of replaying the cut-off reply.
+    assert client.complete("sys", "usr") == '{"text": "ok"}'
+    assert runtime.calls == 2
+    assert inner.counters()["llm_truncated"] == 1
+
