@@ -57,6 +57,7 @@ def test_empty_secret_error_never_contains_value():
         get_hf_token(SETTINGS, env={}, sm=FakeSecrets(""))
 
     assert SECRET_ID in str(excinfo.value)
+    assert "hf_" not in str(excinfo.value)
 
 
 def test_client_error_after_reading_secret_never_leaks_value():
