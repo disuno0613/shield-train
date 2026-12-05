@@ -128,11 +128,8 @@ def version_exists(s: AwsSettings, version: str, s3: Any = None) -> bool:
     return True
 
 
-def _read_manifest(local_dir: Path) -> dict[str, dict[str, Any]]:
-    """The ``files`` mapping of the local ``stats.json``, after checking each listed file."""
-    stats_path = local_dir / STATS_NAME
-    if not stats_path.is_file():
-        raise ManifestError(f"{local_dir} has no {STATS_NAME}")
+def _manifest_files(stats_path: Path) -> dict[str, dict[str, Any]]:
+    """The ``files`` mapping of a ``stats.json``, with every name checked by ``_safe_rel``."""
     try:
         stats = json.loads(stats_path.read_text(encoding="utf-8"))
         files = stats["files"]
@@ -140,7 +137,17 @@ def _read_manifest(local_dir: Path) -> dict[str, dict[str, Any]]:
         raise ManifestError(f"{stats_path} has no usable 'files' mapping: {type(exc).__name__}") from None
     if not isinstance(files, dict) or not files:
         raise ManifestError(f"{stats_path} lists no files")
+    for rel in files:
+        _safe_rel(rel)
+    return files
 
+
+def _read_manifest(local_dir: Path) -> dict[str, dict[str, Any]]:
+    """The ``files`` mapping of the local ``stats.json``, after checking each listed file."""
+    stats_path = local_dir / STATS_NAME
+    if not stats_path.is_file():
+        raise ManifestError(f"{local_dir} has no {STATS_NAME}")
+    files = _manifest_files(stats_path)
     for rel, info in files.items():
         _safe_rel(rel)
         path = local_dir / rel
@@ -195,17 +202,40 @@ def push_dataset(local_dir: Path, s: AwsSettings, version: str, s3: Any = None) 
 
 
 def pull_dataset(s: AwsSettings, version: str, dest: Path, s3: Any = None) -> Path:
-    """Download dataset ``version`` into ``dest`` and verify it against its ``stats.json``."""
+    """Download dataset ``version`` into ``dest`` and verify it against its ``stats.json``.
+
+    Only ``stats.json`` and the files it lists are downloaded, plus the dataset card and the optional
+    unlabeled corpus when present. Any other object under the version prefix is logged and skipped.
+    """
     _check_version(version)
     client = _client(s, s3)
     bucket = _bucket(s)
     prefix = _version_prefix(s, version)
     dest = Path(dest)
     keys = _list_keys(client, bucket, prefix)
-    if f"{prefix}{STATS_NAME}" not in keys:
+    stats_key = f"{prefix}{STATS_NAME}"
+    if stats_key not in keys:
         raise ManifestError(f"no complete dataset {version} in S3 (no {STATS_NAME})")
-    plan = _plan_downloads(keys, prefix, dest)
-    for key, target in plan:
+
+    stats_target = _confined_target(dest, PurePosixPath(STATS_NAME))
+    stats_target.parent.mkdir(parents=True, exist_ok=True)
+    client.download_file(bucket, stats_key, str(stats_target))
+    listed = _manifest_files(stats_target)
+
+    missing = [rel for rel in listed if f"{prefix}{rel}" not in keys]
+    if missing:
+        raise ManifestError(f"dataset {version} lists {missing} but S3 does not hold them")
+    wanted = set(listed) | {CARD_NAME, OPTIONAL_NAME}
+    selected = []
+    for key in keys:
+        rel_text = key[len(prefix) :]
+        if key == stats_key or not rel_text or rel_text.endswith("/"):
+            continue
+        if rel_text in wanted:
+            selected.append(key)
+        else:
+            log.warning("skipping unlisted object %s in dataset %s", key, version)
+    for key, target in _plan_downloads(selected, prefix, dest):
         target.parent.mkdir(parents=True, exist_ok=True)
         client.download_file(bucket, key, str(target))
     _read_manifest(dest)

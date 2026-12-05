@@ -296,19 +296,44 @@ def test_pull_incomplete_version_raises(tmp_path, settings, aws):
 
 
 @pytest.mark.parametrize("bad_key", ["datasets/qshield-ner/v1/../x", "datasets/qshield-ner/v1/C:/x"])
-def test_pull_dataset_refuses_escaping_keys(tmp_path, settings, aws, bad_key):
-    from qshield.aws.storage import ManifestError, pull_dataset, push_dataset
+def test_pull_dataset_skips_escaping_unlisted_keys(tmp_path, settings, aws, bad_key, caplog):
+    import logging
+
+    from qshield.aws.storage import pull_dataset, push_dataset
 
     push_dataset(make_dataset(tmp_path / "v1"), settings, "v1", s3=aws)
     aws.put_object(Bucket=BUCKET, Key=bad_key, Body=b"evil")
     assert bad_key in keys(aws)
     dest = tmp_path / "pulled"
 
-    with pytest.raises(ManifestError):
+    with caplog.at_level(logging.WARNING, logger="qshield.aws.storage"):
         pull_dataset(settings, "v1", dest, s3=aws)
 
-    assert not dest.exists()
+    assert bad_key in caplog.text
     assert not (tmp_path / "x").exists()
+    assert not (dest / "x").exists()
+    assert not any(p.name == "x" for p in tmp_path.rglob("x"))
+
+
+def test_pull_dataset_ignores_stale_object(tmp_path, settings, aws, caplog):
+    import logging
+
+    from qshield.aws.storage import pull_dataset, push_dataset
+
+    src = make_dataset(tmp_path / "v1")
+    push_dataset(src, settings, "v1", s3=aws)
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/stale.bin", Body=b"stale")
+    dest = tmp_path / "pulled"
+
+    with caplog.at_level(logging.WARNING, logger="qshield.aws.storage"):
+        pull_dataset(settings, "v1", dest, s3=aws)
+
+    assert not (dest / "stale.bin").exists()
+    assert "stale.bin" in caplog.text
+    stats = json.loads((dest / "stats.json").read_text(encoding="utf-8"))
+    for rel, info in stats["files"].items():
+        assert _sha(dest / rel) == info["sha256"]
+    assert (dest / "README.md").is_file()
 
 
 @pytest.mark.parametrize("bad_key", ["raw/../x", "raw/C:/x"])
