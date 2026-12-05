@@ -1,0 +1,7 @@
+T1	ORGANIZATION 0 16	Банк ЦентрКредит
+T2	ORGANIZATION 5 16	ЦентрКредит
+T3	PERSON 30 36;37 45	Самалу Ботаевой
+T4	DATE 46 62	12 мая 2019 года
+T5	MONEY 66 81	5 000 000 тенге
+T6	PERSON 101 114	Ерлан Мирзаев
+R1	Owner Arg1:T1 Arg2:T3

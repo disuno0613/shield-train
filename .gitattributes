@@ -1,0 +1,2 @@
+# Raw source fixtures are compared byte-for-byte (CRLF in NEREL offsets must survive checkout).
+tests/fixtures/raw/** -text

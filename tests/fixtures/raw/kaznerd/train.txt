@@ -1,0 +1,26 @@
+Самал B-PERSON
+Ботаева I-PERSON
+2019 B-DATE
+жылы I-DATE
+Жетісу B-ORGANISATION
+Холдингі I-ORGANISATION
+5 B-MONEY
+миллион I-MONEY
+теңге I-MONEY
+. O
+
+12 B-DATE
+мамыр I-DATE
+2019 I-DATE
+күні O
+Алматыда B-GPE
+. O
+
+Байланыс O
++77011234567 B-CONTACT
+немесе O
+aidar@example.org B-CONTACT
+жобасы O
+Сириус B-PROJECT
+. O
+
