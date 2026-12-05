@@ -90,6 +90,46 @@ def _classify_span(doc: _Document, start: int, end: int) -> tuple[str, dict]:
     return classify_number(doc.text[start:end], doc.context(start, end))
 
 
+def _whitespace_parts(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Whitespace-separated pieces of [start, end), each trimmed of trailing separators."""
+    parts = []
+    for m in re.finditer(r"\S+", text[start:end]):
+        ps, pe = _trim_candidate(text, start + m.start(), start + m.end())
+        if ps < pe:
+            parts.append((ps, pe))
+    return parts
+
+
+def _accept_candidate(
+    doc: _Document, start: int, end: int, taken: list[tuple[int, int]], iban_pattern: bool
+) -> tuple[int, int, str, dict] | None:
+    """The first reading of a candidate that is a union type, or None.
+
+    The whole candidate is tried first (IBAN candidates also at shorter whitespace cuts). If it overlaps
+    a model span or fails classification, runs of consecutive whitespace-separated parts are tried longest
+    first. A run that overlaps a model span is skipped.
+    """
+    if not _overlaps(start, end, taken):
+        typ, meta = _classify_span(doc, start, end)
+        if iban_pattern and typ != "IBAN":
+            for cut in _iban_cuts(doc.text, start, end):
+                cut_typ, cut_meta = _classify_span(doc, start, cut)
+                if cut_typ == "IBAN":
+                    end, typ, meta = cut, cut_typ, cut_meta
+                    break
+        if typ in _UNION_TYPES:
+            return start, end, typ, meta
+    parts = _whitespace_parts(doc.text, start, end)
+    runs = [(parts[i][0], parts[j][1]) for i in range(len(parts)) for j in range(i, len(parts))]
+    for run_start, run_end in sorted(runs, key=lambda r: (-(r[1] - r[0]), r[0])):
+        if _overlaps(run_start, run_end, taken):
+            continue
+        typ, meta = _classify_span(doc, run_start, run_end)
+        if typ in _UNION_TYPES:
+            return run_start, run_end, typ, meta
+    return None
+
+
 def _model_entity(doc: _Document, span: Span) -> Entity:
     raw = doc.text[span.start : span.end]
     if span.label == "NUM_ID":
@@ -122,17 +162,11 @@ def apply_rules(text: str, model_spans: list[Span], candidate_union: bool = True
         for pattern in (_CANDIDATE_RE, _IBAN_CANDIDATE_RE):
             for m in pattern.finditer(text):
                 start, end = _trim_candidate(text, m.start(), m.end())
-                if start >= end or _overlaps(start, end, taken):
+                if start >= end:
                     continue
-                typ, meta = _classify_span(doc, start, end)
-                if pattern is _IBAN_CANDIDATE_RE and typ != "IBAN":
-                    for cut in _iban_cuts(text, start, end):
-                        cut_typ, cut_meta = _classify_span(doc, start, cut)
-                        if cut_typ == "IBAN":
-                            end, typ, meta = cut, cut_typ, cut_meta
-                            break
-                if typ in _UNION_TYPES:
-                    classified.append((start, end, typ, meta))
+                accepted = _accept_candidate(doc, start, end, taken, pattern is _IBAN_CANDIDATE_RE)
+                if accepted is not None:
+                    classified.append(accepted)
         # Longest candidate wins when the two patterns overlap.
         classified.sort(key=lambda c: (-(c[1] - c[0]), c[0]))
         for start, end, typ, meta in classified:

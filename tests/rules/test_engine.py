@@ -76,3 +76,21 @@ def test_iban_followed_by_words_on_next_line():
 def test_iban_compact_followed_by_cyrillic_word():
     ents = apply_rules("IBAN KZ86125KZT5004100100 и далее", [])
     assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86125KZT5004100100")]
+
+
+def test_phone_next_to_date_without_model_span():
+    ents = apply_rules("Дата 01.02.1985 87011234567", [])
+    assert [(e.type, e.text) for e in ents] == [("PHONE", "87011234567")]
+
+
+def test_phone_next_to_date_with_model_span():
+    text = "Дата 01.02.1985 87011234567"
+    ents = apply_rules(text, [Span(5, 15, "DATE")])
+    by = {e.type: e for e in ents}
+    assert by["DATE"].text == "01.02.1985" and by["DATE"].source == "model"
+    assert by["PHONE"].text == "87011234567" and by["PHONE"].start == text.index("87011234567")
+
+
+def test_spaced_iin_followed_by_digit_group_is_kept():
+    ents = apply_rules("ИИН 99 06 21 412 497 2019", [])
+    assert [(e.type, e.text) for e in ents] == [("IIN", "99 06 21 412 497")]
