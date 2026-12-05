@@ -97,6 +97,7 @@ class LLMConfig:
     test_topics: list[str] = field(default_factory=list)
     concurrency: int = 8
     cache_dir: str | None = None
+    seed_dir: Path | None = None
     max_error_rate: float = 0.02
     min_calls_for_rate: int = 50
 
@@ -413,7 +414,9 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
         if cfg.llm.cache_dir is not None:
             if cfg.llm.model_id is None:
                 raise ValueError(_LLM_MISSING_MODEL)  # the cache key must name the model
-            caching = CachingClient(client, Path(cfg.llm.cache_dir), cfg.llm.model_id)
+            caching = CachingClient(
+                client, Path(cfg.llm.cache_dir), cfg.llm.model_id, seed_dir=cfg.llm.seed_dir,
+            )
             client = caching
 
     rng = random.Random(cfg.seed)

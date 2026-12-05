@@ -54,23 +54,54 @@ _CLI_ERRORS = (
 )
 
 
+def _build_overrides(raw_root: Path | None, out_root: Path | None, version: str | None) -> dict[str, object]:
+    """Top-level BuildConfig fields given on the command line. Unset options are left to the YAML."""
+    overrides: dict[str, object] = {}
+    if raw_root is not None:
+        overrides["raw_root"] = raw_root
+    if out_root is not None:
+        overrides["out_root"] = out_root
+    if version is not None:
+        overrides["version"] = version
+    return overrides
+
+
 @app.command("build-dataset")
 def build_dataset_cmd(
     config: Path,
     no_llm: bool = typer.Option(False, "--no-llm", help="Skip the LLM step and omit test_realistic."),
+    raw_root: Path | None = typer.Option(None, "--raw-root", help="Override raw_root from CONFIG."),
+    out_root: Path | None = typer.Option(None, "--out-root", help="Override out_root from CONFIG."),
+    version: str | None = typer.Option(None, "--version", help="Override version from CONFIG."),
+    llm_cache: Path | None = typer.Option(None, "--llm-cache", help="LLM reply cache directory (llm.cache_dir)."),
+    llm_cache_seed: Path | None = typer.Option(
+        None, "--llm-cache-seed", help="Read-only seed for the LLM cache (llm.seed_dir)."
+    ),
 ) -> None:
     """Build the labelled dataset described by CONFIG."""
-    cfg = load_build_config(config)
+    cfg = load_build_config(config, **_build_overrides(raw_root, out_root, version))
     if no_llm:
         cfg.llm = dataclasses.replace(cfg.llm, enabled=False)
+    llm_changes: dict[str, object] = {}
+    if llm_cache is not None:
+        llm_changes["cache_dir"] = str(llm_cache)
+    if llm_cache_seed is not None:
+        llm_changes["seed_dir"] = llm_cache_seed
+    if llm_changes:
+        cfg.llm = dataclasses.replace(cfg.llm, **llm_changes)
     out = build_dataset(cfg)
     typer.echo(f"wrote {out}")
 
 
 @app.command("build-unlabeled")
-def build_unlabeled_cmd(config: Path) -> None:
+def build_unlabeled_cmd(
+    config: Path,
+    raw_root: Path | None = typer.Option(None, "--raw-root", help="Override raw_root from CONFIG."),
+    out_root: Path | None = typer.Option(None, "--out-root", help="Override out_root from CONFIG."),
+    version: str | None = typer.Option(None, "--version", help="Override version from CONFIG."),
+) -> None:
     """Write the unlabeled corpus next to a built dataset, excluding every dev and test text."""
-    cfg = load_build_config(config)
+    cfg = load_build_config(config, **_build_overrides(raw_root, out_root, version))
     dataset_dir = cfg.out_root / cfg.version
     eval_files = [dataset_dir / "dev.jsonl", *sorted(dataset_dir.glob("test_*.jsonl"))]
     exclude = {text_hash(ex.text) for path in eval_files for ex in read_jsonl(path)}
