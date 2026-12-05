@@ -1,0 +1,27 @@
+Tarvan	person-other
+Mirel	person-other
+works	O
+at	O
+Orbita	organization-company
+Corp	organization-company
+in	O
+Kalmara	location-city
+.	O
+
+Dorvik	person-artist
+Sess	person-artist
+sang	O
+at	O
+Zephyr	event-sportsevent
+Cup	event-sportsevent
+in	O
+Kalmara	location-city
+.	O
+
+Vesta	organization-company
+Holding	organization-company
+met	O
+Tarvan	person-other
+Mirel	person-other
+.	O
+
