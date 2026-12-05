@@ -14,12 +14,12 @@ from qshield.text.tokenize import pretokenize
 _CONTEXT_TOKENS = 5
 # A KZ/N prefix may not be glued to a preceding letter or digit (R13).
 _CANDIDATE_RE = re.compile(
-    r"(?:(?<![A-Za-zА-Яа-яЁё0-9])(?:KZ\d{2}|N)|\+)?\s?\d[\d\s\-\.\(\)]{6,30}[\dA-Z]",
+    r"(?:(?<![A-Za-zА-Яа-яЁё0-9])(?:KZ\d{2}|N)|\+)?\s?\d[\d\s\-\.\(\)]{6,30}\d",
     re.IGNORECASE,
 )
 # IBANs whose body contains letters (R14).
 _IBAN_CANDIDATE_RE = re.compile(
-    r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Za-z0-9])", re.IGNORECASE
+    r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}(?![A-Za-z0-9])", re.IGNORECASE
 )
 _TRAILING_SEP = re.compile(r"[\s\-.()]+\Z")
 _UNION_TYPES = frozenset({"IBAN", "CARD", "IIN", "PHONE", "DOC_NUMBER", "BANK_ACCOUNT"})

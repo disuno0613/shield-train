@@ -50,3 +50,14 @@ def test_letter_prefix_kept_when_standalone():
 def test_iban_with_letters_in_body():
     ents = apply_rules("IBAN: KZ86 125K ZT50 0410 0100", [])
     assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86 125K ZT50 0410 0100")]
+
+
+def test_number_followed_by_latin_word_not_absorbed():
+    assert [(e.type, e.text) for e in apply_rules("IIN 990621412497 and more", [])] == [("IIN", "990621412497")]
+    assert [(e.type, e.text) for e in apply_rules("call 87011234567 now", [])] == [("PHONE", "87011234567")]
+
+
+def test_iban_with_nbsp_and_thin_space_groups():
+    text = "IBAN KZ86\u00a0125K\u202fZT50\u00a00410\u00a00100"
+    ents = apply_rules(text, [])
+    assert [(e.type, e.start, e.end) for e in ents] == [("IBAN", 5, len(text))]
