@@ -29,7 +29,7 @@ def test_kaznerd_mapping(fixture_kaznerd):
     exs = list(load_kaznerd(fixture_kaznerd, "train"))
     labels = {s.label for e in exs for s in e.spans}
     assert (
-        labels <= {"PERSON", "ORG", "FINANCIAL_FIGURE", "DATE", "NUM_ID"}
+        labels <= {"PERSON", "ORG", "FINANCIAL_FIGURE", "DATE"}
         and "GPE" not in labels
     )
 
@@ -60,10 +60,12 @@ def test_kaznerd_bare_year_and_full_date(fixture_kaznerd):
     assert span_texts(exs[1]) == [("12 мамыр 2019", "DATE")]
 
 
-def test_kaznerd_contact_needs_seven_digits(fixture_kaznerd):
+def test_kaznerd_contact_is_o_not_num_id(fixture_kaznerd):
+    # KazNERD CONTACT is not an identifier annotation (R41): the 11-digit phone and the email stay O.
     exs = list(load_kaznerd(fixture_kaznerd, "train"))
-    # The phone has 11 digits and becomes NUM_ID; the email has none and becomes O.
-    assert span_texts(exs[2]) == [("+77011234567", "NUM_ID")]
+    assert span_texts(exs[2]) == []
+    assert "NUM_ID" not in exs[2].annotated_labels
+    assert all(s.label != "NUM_ID" for ex in exs for s in ex.spans)
 
 
 def test_kaznerd_gpe_and_project_are_o(fixture_kaznerd):

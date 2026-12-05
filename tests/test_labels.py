@@ -33,6 +33,6 @@ def test_rule_types_exact():
 def test_source_annotated_subset():
     for labs in SOURCE_ANNOTATED.values():
         assert labs <= ALL_LABELS
-    assert SOURCE_ANNOTATED["kaznerd"] == {"PERSON", "ORG", "DATE", "FINANCIAL_FIGURE", "NUM_ID"}
+    assert SOURCE_ANNOTATED["kaznerd"] == {"PERSON", "ORG", "DATE", "FINANCIAL_FIGURE"}
     assert SOURCE_ANNOTATED["synthetic"] == ALL_LABELS
     assert SOURCE_ANNOTATED["llm"] == ALL_LABELS

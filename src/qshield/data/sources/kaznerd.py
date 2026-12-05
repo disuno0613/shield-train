@@ -14,18 +14,18 @@ from qshield.data.sources.common import (
     tagged_tokens_to_example,
 )
 
-# KazNERD classes not listed here (EVENT, LAW, LOCATION, ...) map to O.
+# KazNERD classes not listed here (EVENT, LAW, LOCATION, ...) map to O. CONTACT maps to O too:
+# KazNERD does not annotate identifiers consistently, so NUM_ID is not taught from it (R41).
 KAZNERD_MAP: dict[str, str | None] = {
     "PERSON": "PERSON",
     "ORGANISATION": "ORG",
     "MONEY": "FINANCIAL_FIGURE",
     "DATE": "DATE",
-    "CONTACT": "NUM_ID",  # kept only when it has enough digits, see _prefilter_tags
+    "CONTACT": None,
     "GPE": None,
     "PROJECT": None,
 }
 
-_MIN_CONTACT_DIGITS = 7
 _BARE_YEAR_RE = re.compile(r"\d{4}(\s*(ж\.?|жыл\w*|г\.?|год\w*))?")
 
 
@@ -60,17 +60,14 @@ def _entities(tags: list[str]) -> list[tuple[str, int, int]]:
 
 
 def _prefilter_tags(tokens: list[str], tags: list[str]) -> list[str]:
-    """Turn CONTACT entities with fewer than 7 digits and bare-year DATE entities into O."""
+    """Turn bare-year DATE entities into O."""
     text, offsets = detokenize(tokens)
     out = list(tags)
     for label, first, last in _entities(tags):
+        if label != "DATE":
+            continue
         start, end = offsets[first][0], offsets[last][1]
-        drop = False
-        if label == "CONTACT":
-            drop = sum(ch.isdigit() for ch in text[start:end]) < _MIN_CONTACT_DIGITS
-        elif label == "DATE":
-            drop = drop_bare_years(text, [Span(start, end, "DATE")]) == []
-        if drop:
+        if drop_bare_years(text, [Span(start, end, "DATE")]) == []:
             out[first : last + 1] = ["O"] * (last - first + 1)
     return out
 

@@ -34,7 +34,7 @@ ALL_LABELS: frozenset[str] = frozenset(MODEL_LABELS)
 # Labels each upstream source is known to annotate. Anything outside this set
 # is "unannotated" for that source and must not be treated as an O tag.
 SOURCE_ANNOTATED: dict[str, frozenset[str]] = {
-    "kaznerd": frozenset({"PERSON", "ORG", "DATE", "FINANCIAL_FIGURE", "NUM_ID"}),
+    "kaznerd": frozenset({"PERSON", "ORG", "DATE", "FINANCIAL_FIGURE"}),
     "nerel": frozenset({"PERSON", "ORG", "DATE", "FINANCIAL_FIGURE"}),
     "collection3": frozenset({"PERSON", "ORG"}),
     "conll2003": frozenset({"PERSON", "ORG"}),
