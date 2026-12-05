@@ -578,7 +578,7 @@ Job definitions (exact values):
 7. Service Quotas: `ml.m5.xlarge for processing job usage` ≥ 1 (8 granted on 2026-12-05). Plan 3 adds the GPU quotas `ml.g5.xlarge` /
    `ml.g6.xlarge` for spot training job usage.
 8. `qshield image push cpu`.
-9. `qshield raw push`.
+9. `qshield aws check configs/jobs/fetch-raw.yaml` and `qshield launch configs/jobs/fetch-raw.yaml --wait`.
 10. `qshield aws check configs/jobs/build-dataset.yaml`.
 11. `qshield launch configs/jobs/build-dataset.yaml --wait`.
 12. `qshield dataset list` and `qshield dataset pull v1`.
@@ -622,7 +622,9 @@ of the following:
   `qshield dataset pull smoke-llm-1`. Expected: `Completed`; verify passes; `stats.json` shows `llm.cache.misses` > 0,
   `llm_errors` == 0 for train and test, and `llm.train.kept` + `llm.test.kept` > 0; `s3://<bucket>/cache/llm/` now has
   entries. Stop here if any of these fail.
-- [ ] **Step 6:** `qshield raw push`, then `qshield launch configs/jobs/build-dataset.yaml --wait`. This requires
+- [ ] **Step 6:** Fetch the raw corpora on SageMaker, not locally: `qshield aws check configs/jobs/fetch-raw.yaml`, then
+  `qshield launch configs/jobs/fetch-raw.yaml --wait` (runbook step 10). Then
+  `qshield launch configs/jobs/build-dataset.yaml --wait`. This requires
   `llm.model_id` to be set; otherwise use the `--no-llm` variant and record that. Then `qshield dataset verify v1 --deep`.
   Expected: `v1` verifies and is listed; record the wall time, cost estimate and cache counts in the runbook. A failed
   verify means the version is not usable: investigate it, do not reuse the name.

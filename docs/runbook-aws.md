@@ -3,6 +3,9 @@
 Region: `eu-central-1`. Run the commands from the repo root unless a step says otherwise. Each step gives a
 PowerShell and a bash form where the shells differ. Commands that are the same in both are shown once.
 
+Principle: every data step runs as a SageMaker job. No corpus or dataset is downloaded to this machine and then
+uploaded. `qshield launch --local` runs a job on this machine, and it is only for the committed smoke fixtures.
+
 ## Costs
 
 | Item | Cost |
@@ -37,8 +40,8 @@ and do not reuse the version name: a fixed build goes under a new version.
 ## Network
 
 The processing jobs run with the default SageMaker networking. `jobs.py` sets no network isolation and no VPC,
-so the jobs need outbound internet access. `build-dataset` calls Bedrock. `build-unlabeled` downloads Wikipedia
-from the Hugging Face Hub.
+so the jobs need outbound internet access. `fetch-raw` downloads from the Hugging Face Hub and GitHub. `build-dataset`
+calls Bedrock. `build-unlabeled` downloads Wikipedia from the Hugging Face Hub.
 
 ## Steps, in order
 
@@ -165,15 +168,27 @@ qshield image push cpu --allow-dirty
 
 Drop `--allow-dirty` from both lines if the tree is clean.
 
-### 10. Upload the raw corpora
+### 10. Fetch the raw corpora on SageMaker
 
-Uploads `data/raw` to S3 and skips files whose sha256 already matches (same in both shells):
+The job `configs/jobs/fetch-raw.yaml` runs `qshield fetch` for collection3, conll2003, fewnerd, kaznerd and nerel
+inside SageMaker. It writes the loader layout straight to `s3://<bucket>/raw/`. Nothing is downloaded to this machine.
+Step 4 must be done first: kaznerd is gated, and the job reads the token from `qshield/hf-token` through its execution
+role. The token is never put in the job environment. The job needs outbound internet access (see Network). If you
+used `--allow-dirty` in step 9, add it to both lines below (same in both shells):
 
 ```
-qshield raw push
+qshield aws check configs/jobs/fetch-raw.yaml
+qshield launch configs/jobs/fetch-raw.yaml --wait
 ```
 
-This fills the `raw/` input prefix. Without it the preflight in step 11 reports the empty input.
+This fills the `raw/` input prefix. Without it the preflight in step 11 reports the empty `raw` input. The collection3
+and NEREL archives are checked against pinned sha256 values during the fetch. The job also writes
+`raw/_manifest.json`, which lists the sha256 and size of every file. `qshield raw pull` checks each download against
+that manifest, and `qshield raw push` writes the same manifest. A pull that fails on a mismatch means the copy in S3 is
+not usable: fetch the raw data again.
+
+`qshield raw push` is kept only for data prepared on this machine, for example a corpus you assembled by hand into
+`data/raw`. Do not use it for the five sources above: the job already produces that layout in S3.
 
 ### 11. Run the preflight checks
 
