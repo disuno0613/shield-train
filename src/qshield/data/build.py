@@ -417,6 +417,10 @@ def _log_run(cfg: BuildConfig, out_dir: Path, stats: dict[str, Any], settings: A
     if uri is None:
         return
     try:
+        status = tracking.unready_status(uri, settings.session() if settings is not None else None)
+        if status is not None:
+            logger.warning("MLflow server %s; skipping run logging", status)
+            return
         with tracking.start_run(
             DATASET_EXPERIMENT,
             f"dataset-{cfg.version}",

@@ -5,6 +5,7 @@ Runs use a local file store (``file:{tmp_path}``). The SageMaker client is stubb
 
 import json
 import logging
+import os
 import re
 
 import boto3
@@ -155,3 +156,64 @@ def test_cli_mlflow_status_prints_state(monkeypatch):
     assert result.exit_code == 0
     assert "Stopped" in result.output
     assert "Inactive" in result.output
+
+
+def test_start_run_bounds_mlflow_http_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", raising=False)
+    monkeypatch.delenv("MLFLOW_HTTP_REQUEST_TIMEOUT", raising=False)
+    uri = f"file:{tmp_path}"
+    with tracking.start_run("qshield-datasets", "run", params={}, tags={}, uri=uri) as run:
+        assert os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] == "0"
+        assert os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] == "10"
+        run_id = run.run_id
+    assert "MLFLOW_HTTP_REQUEST_MAX_RETRIES" not in os.environ
+    assert "MLFLOW_HTTP_REQUEST_TIMEOUT" not in os.environ
+    assert MlflowClient(tracking_uri=uri).get_run(run_id) is not None
+
+
+def test_user_mlflow_http_env_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "30")
+    with tracking.start_run("qshield-datasets", "run", params={}, tags={}, uri=f"file:{tmp_path}"):
+        assert os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] == "30"
+    assert os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] == "30"
+
+
+def test_unready_status_is_none_only_when_started(monkeypatch):
+    client, stub = _sagemaker()
+    stub.add_response(
+        "describe_mlflow_tracking_server",
+        {"TrackingServerArn": ARN, "TrackingServerName": SERVER, "TrackingServerStatus": "Started", "IsActive": "Active"},
+        {"TrackingServerName": SERVER},
+    )
+    monkeypatch.setattr(tracking, "sagemaker_client", lambda region, session=None: client)
+    with stub:
+        assert tracking.unready_status(ARN, None) is None
+    stub.assert_no_pending_responses()
+
+
+def test_unready_status_ignores_plain_file_uri():
+    assert tracking.unready_status("file:/tmp/mlruns", None) is None
+
+
+def test_stopped_server_skips_build_logging_without_mlflow_calls(tmp_path, monkeypatch, caplog):
+    client, stub = _sagemaker()
+    stub.add_response(
+        "describe_mlflow_tracking_server",
+        {"TrackingServerArn": ARN, "TrackingServerName": SERVER, "TrackingServerStatus": "Stopped", "IsActive": "Inactive"},
+        {"TrackingServerName": SERVER},
+    )
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", ARN)
+    monkeypatch.setattr(tracking, "sagemaker_client", lambda region, session=None: client)
+
+    def no_mlflow(*args, **kwargs):
+        raise AssertionError("no MLflow call may be made while the server is stopped")
+
+    monkeypatch.setattr(tracking, "start_run", no_mlflow)
+    cfg = load_build_config(SMOKE, out_root=tmp_path / "data")
+
+    with caplog.at_level(logging.WARNING, logger="qshield.data.build"), stub:
+        out = build_dataset(cfg, llm_client=FakeLLM())
+
+    stub.assert_no_pending_responses()
+    assert (out / "stats.json").is_file()
+    assert any("Stopped" in r.getMessage() and "skipping" in r.getMessage() for r in caplog.records)

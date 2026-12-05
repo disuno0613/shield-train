@@ -79,3 +79,26 @@ def test_build_unlabeled_honours_out_root_and_version(tmp_path, monkeypatch):
     assert r.exit_code == 0, r.output
     assert captured["out_path"] == Path(tmp_path) / "t2" / "unlabeled.jsonl"
     assert r.output.strip() == f"wrote {tmp_path / 't2' / 'unlabeled.jsonl'}"
+
+
+def test_configured_managed_server_does_not_leak_into_cli_tests(tmp_path, monkeypatch):
+    """A managed-server ARN in configs/aws.local.yaml must not reach build-dataset under test."""
+    smoke = Path(SMOKE).resolve()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "aws.yaml").write_text("region: eu-central-1\n", encoding="utf-8")
+    (tmp_path / "configs" / "aws.local.yaml").write_text(
+        "mlflow_arn: arn:aws:sagemaker:eu-central-1:123456789012:mlflow-tracking-server/qshield-mlflow\n",
+        encoding="utf-8",
+    )
+    captured = {}
+
+    def fake_build(cfg, llm_client=None, **kwargs):
+        captured.update(kwargs)
+        return tmp_path / "out"
+
+    monkeypatch.setattr(cli, "build_dataset", fake_build)
+    r = runner.invoke(app, ["build-dataset", str(smoke)])
+
+    assert r.exit_code == 0, r.output
+    assert captured["settings"] is None
