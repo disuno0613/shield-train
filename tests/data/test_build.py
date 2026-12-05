@@ -1,15 +1,21 @@
 import dataclasses
 import json
+import random
 import re
+import shutil
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 import qshield.data.build as build_module
 from qshield.cli import app
-from qshield.data.build import build_dataset, load_build_config
+from qshield.data.build import TranslitConfig, build_dataset, load_build_config
 from qshield.data.schema import read_jsonl, text_hash
-from qshield.text.tokenize import pretokenize, spans_to_bio
+from qshield.data.synth.templates import load_templates
+from qshield.data.synth.values import ValueFactory, ValuePools
+from qshield.labels import ALL_LABELS
+from qshield.text.tokenize import make_example, pretokenize, spans_to_bio
 
 SMOKE = "configs/dataset/smoke.yaml"
 
@@ -108,3 +114,39 @@ def test_llm_enabled_without_model_id_raises(tmp_path):
     cfg.llm = dataclasses.replace(cfg.llm, enabled=True, model_id=None)
     with pytest.raises(ValueError, match=re.escape("set llm.model_id (eu.anthropic.* Sonnet inference profile)")):
         build_dataset(cfg)
+
+
+def test_train_rows_duplicating_eval_text_leave_no_copies(tmp_path):
+    # Append the kaznerd test sentences to the kaznerd train file, so two train rows (ids
+    # kaznerd-train-3 and kaznerd-train-4) carry dev/test text. Every translit and lowercase copy
+    # of them must be absent from train (R39).
+    raw = tmp_path / "raw"
+    shutil.copytree(Path("tests/fixtures/raw"), raw)
+    train_file = raw / "kaznerd" / "train.txt"
+    train_file.write_text(
+        train_file.read_text(encoding="utf-8") + (raw / "kaznerd" / "test.txt").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    cfg = load_build_config(SMOKE, out_root=tmp_path / "out", raw_root=raw, dev_fraction=0.0)
+    cfg.translit = TranslitConfig(kk_share=1.0, ru_share=0.0, entity_only_share=0.0, lowercase_share=1.0)
+    out = build_dataset(cfg, llm_client=FakeLLM())
+
+    stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
+    assert stats["train_eval_overlap_drops"] >= 2
+    duplicated = ("kaznerd-train-3", "kaznerd-train-4")
+    for ex in read_jsonl(out / "train.jsonl"):
+        assert not any(ex.id == base or ex.id.startswith(base + "#") for base in duplicated), ex.id
+
+
+def test_synthetic_render_gives_up_instead_of_looping(tmp_path, monkeypatch):
+    # A render that never yields a labelled span must raise, not spin forever (R40).
+    def no_spans(template, factory, rng):
+        return make_example("plain text", [], id="x", lang="en", script="latn", source="synthetic",
+                            is_synthetic=True, is_augmented=False, annotated_labels=ALL_LABELS)
+
+    monkeypatch.setattr(build_module, "render", no_spans)
+    rng = random.Random(0)
+    pools = ValuePools.load(Path("resources"), "train")
+    templates = load_templates(Path("resources/templates"), "en", "train")
+    with pytest.raises(ValueError, match="could not reach 3 train mentions"):
+        build_module._render_synthetic(templates, ValueFactory(pools, rng), rng, 3, 0, "train")

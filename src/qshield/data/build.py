@@ -8,10 +8,11 @@ Order (keeps dev and test free of leakage):
    train pools and templates.
 4. LLM data (only when enabled): test prompts use held-out values and test styles and topics; the train
    pool uses train values and train styles and topics.
-5. Augment train only: transliteration and lowercasing.
-6. ``exclude_hashes`` is the hash set of every dev and test text.
-7. ``build_mix`` over real train (after the unannotated-pattern prefilter) and synthetic train.
-8. Write the JSONL files and ``stats.json`` (counts, hashes, config), and ``README.md`` from those stats.
+5. ``exclude_hashes`` is the hash set of every dev and test text. Real train rows with one of those texts are
+   dropped first, then train is augmented (transliteration and lowercasing), so no copy of an eval text
+   reaches train (R39).
+6. ``build_mix`` over real train (after the unannotated-pattern prefilter) and synthetic train.
+7. Write the JSONL files and ``stats.json`` (counts, hashes, config), and ``README.md`` from those stats.
 """
 
 from __future__ import annotations
@@ -60,6 +61,8 @@ TEST_KK_LATN_SCHEME = "kk_latin_2021"
 # Dev and test synthetic data get 1/EVAL_DIVISOR of the train volume per label and of the negatives.
 EVAL_DIVISOR = 8
 DEV_HASH_MODULUS = 10_000
+# Synthetic rendering gives up after this many renders per target mention (R40).
+MAX_ATTEMPTS_PER_MENTION = 50
 LLM_LANGS: tuple[str, ...] = ("kk", "ru", "en", "mixed")
 
 _LLM_MISSING_MODEL = "set llm.model_id (eu.anthropic.* Sonnet inference profile)"
@@ -155,6 +158,12 @@ def _load(cfg: BuildConfig, source: str, split: str) -> tuple[list[Example], Loa
     return examples, stats
 
 
+def _drop_eval_overlap(examples: list[Example], eval_hashes: set[str]) -> tuple[list[Example], int]:
+    """Drop real train rows whose text is a dev or test text. Returns the kept rows and the drop count."""
+    kept = [ex for ex in examples if text_hash(ex.text) not in eval_hashes]
+    return kept, len(examples) - len(kept)
+
+
 def _prefilter(examples: list[Example]) -> tuple[list[Example], Counter]:
     """Drop examples whose text matches a date, money or address pattern the source did not annotate (R27)."""
     kept: list[Example] = []
@@ -222,10 +231,19 @@ def _render_synthetic(
             by_label[lab].append(t)
     counts: Counter = Counter()
     out: list[Example] = []
+    # R40: bound the renders so a label that never appears raises instead of looping forever.
+    max_attempts = MAX_ATTEMPTS_PER_MENTION * per_label * len(MODEL_LABELS)
+    attempts = 0
     while True:
         deficit = [lab for lab in MODEL_LABELS if counts[lab] < per_label]
         if not deficit:
             break
+        attempts += 1
+        if attempts > max_attempts:
+            raise ValueError(
+                f"could not reach {per_label} {split} mentions for {', '.join(deficit)} "
+                f"within {max_attempts} renders"
+            )
         lab = rng.choice(deficit)
         if not by_label[lab]:
             raise ValueError(f"no {split} templates contain label {lab}")
@@ -432,11 +450,7 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
             client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng
         )
 
-    # 5. Augment train only
-    real_train, prefilter_drops = _prefilter(real_train)
-    augmented, augment_counts = _augment(real_train, cfg, rng)
-
-    # 6. Dev and test text hashes are excluded from train
+    # Dev and test are fixed before any train row is augmented (R39).
     test_sets: dict[str, list[Example]] = {f"test_{s}": test_by_source[s] for s in cfg.sources}
     test_sets["test_kk_latn"] = test_kk_latn
     test_sets["test_synthetic"] = syn_test
@@ -446,6 +460,12 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
     exclude_hashes = {text_hash(e.text) for e in dev}
     for examples in test_sets.values():
         exclude_hashes |= {text_hash(e.text) for e in examples}
+
+    # 5. Augment train only. A real train row whose text is a dev or test text is dropped before
+    # augmentation, so none of its copies (translit, lowercase) can reach train (R39).
+    real_train, train_eval_overlap_drops = _drop_eval_overlap(real_train, exclude_hashes)
+    real_train, prefilter_drops = _prefilter(real_train)
+    augmented, augment_counts = _augment(real_train, cfg, rng)
 
     # 7. Mix
     mix = build_mix(real_train + augmented, syn_train + llm_train, cfg.mix, exclude_hashes)
@@ -468,6 +488,7 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
         "config": json.loads(json.dumps(dataclasses.asdict(cfg), default=str)),
         "splits": {name: _split_summary(examples) for name, examples in splits.items()},
         "load": load_stats,
+        "train_eval_overlap_drops": train_eval_overlap_drops,
         "prefilter_drops": {s: prefilter_drops.get(s, 0) for s in cfg.sources},
         "translit": dict(augment_counts),
         "llm": llm_stats,
