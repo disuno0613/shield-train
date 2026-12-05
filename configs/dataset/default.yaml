@@ -23,6 +23,8 @@ llm:
   train_topics: [banking, telecom, HR and recruitment, real estate, government services, healthcare, logistics, retail orders, education, legal contracts, insurance, tax]
   test_styles: [forum post, SMS-style note, meeting minutes, job application cover note]
   test_topics: [travel bookings, utilities, car rental, library services, municipal permits]
+  concurrency: 8
+  cache_dir: data/cache/llm
 mix:
   total: 300000
   lang_mix: {kk-cyrl: 0.30, kk-latn: 0.15, ru: 0.25, en: 0.20, mixed: 0.10}

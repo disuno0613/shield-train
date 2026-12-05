@@ -1,5 +1,9 @@
+import dataclasses
 import inspect
+import json
 import random
+import re
+import time
 from pathlib import Path
 
 import pytest
@@ -209,3 +213,33 @@ def test_make_specs_rejects_empty_lists(factory_pools):
     factory = ValueFactory(factory_pools, random.Random(0))
     with pytest.raises(ValueError):
         make_specs(factory, 5, [], ["chat"], ["hr"], random.Random(0))
+
+
+class ScrambledEcho:
+    """Echoes the prompt's values after a per-prompt delay, so parallel replies arrive out of spec order."""
+
+    def complete(self, system, user):
+        time.sleep((len(user) % 5) * 0.002)
+        values = json.loads(re.search(r"character for character: (\[.*\])", user).group(1))
+        return json.dumps({"text": "Сообщение: " + " ; ".join(values)}, ensure_ascii=False)
+
+
+def _parallel_specs(n):
+    factory = ValueFactory(ValuePools.load(RES, "train"), random.Random(7))
+    return make_specs(factory, n, ["kk", "ru", "en"], ["chat", "email"], ["bank"], random.Random(7))
+
+
+def test_generate_parallel_equals_serial():
+    specs = _parallel_specs(40)
+    serial = list(generate(ScrambledEcho(), specs, random.Random(0)))
+    serial_stats = dataclasses.asdict(generate.stats)
+    parallel = list(generate(ScrambledEcho(), specs, random.Random(0), max_workers=8))
+    assert serial and parallel == serial
+    assert dataclasses.asdict(generate.stats) == serial_stats
+
+
+def test_generate_parallel_stats_counted_in_order():
+    specs = _parallel_specs(20)
+    fake = Fake('{"text": "Без имени"}')
+    assert list(generate(fake, specs, random.Random(0), max_workers=4)) == []
+    assert generate.stats.missing_values == 20 and generate.stats.kept == 0

@@ -13,6 +13,7 @@ import random
 import re
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -154,12 +155,28 @@ def _parse_text(raw: str) -> str | None:
     return data["text"]
 
 
+def _replies(client: LLMClient, requests: list[tuple[str, str]], max_workers: int) -> Iterator[str]:
+    """Yield the reply to each request in request order. With ``max_workers > 1`` all calls are submitted up front."""
+    if max_workers <= 1:
+        for system, user in requests:
+            yield client.complete(system, user)
+        return
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = [pool.submit(client.complete, system, user) for system, user in requests]
+        for future in futures:
+            yield future.result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _generate(
-    client: LLMClient, specs: list[PromptSpec], source: str, stats: GenerateStats
+    client: LLMClient, specs: list[PromptSpec], source: str, stats: GenerateStats, max_workers: int
 ) -> Iterator[Example]:
-    for index, spec in enumerate(specs):
-        system, user = build_request(spec)
-        text = _parse_text(client.complete(system, user))
+    requests = [build_request(spec) for spec in specs]
+    # Stats are updated here, on the consuming thread only, so worker threads never touch them.
+    for index, (spec, reply) in enumerate(zip(specs, _replies(client, requests, max_workers))):
+        text = _parse_text(reply)
         if text is None:
             stats.bad_json += 1
             continue
@@ -192,9 +209,17 @@ def _generate(
 
 
 def generate(
-    client: LLMClient, specs: list[PromptSpec], rng: random.Random, *, source: str = "llm"
+    client: LLMClient,
+    specs: list[PromptSpec],
+    rng: random.Random,
+    *,
+    source: str = "llm",
+    max_workers: int = 1,
 ) -> Iterator[Example]:
     """Yield one example per spec whose reply parses and whose values all survive.
+
+    With ``max_workers > 1`` the client is called from a thread pool, but examples are yielded in spec
+    order, so the output and the stats match ``max_workers=1`` exactly.
 
     Skipped specs are counted in ``generate.stats`` (a ``GenerateStats``) for the most recent call.
     ``rng`` is accepted for the generator interface; the model's sampling is not seedable through
@@ -202,7 +227,7 @@ def generate(
     """
     stats = GenerateStats()
     generate.stats = stats  # type: ignore[attr-defined]
-    return _generate(client, specs, source, stats)
+    return _generate(client, specs, source, stats, max_workers)
 
 
 def _contract(factory: ValueFactory, lang: str) -> str:

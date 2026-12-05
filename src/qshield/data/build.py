@@ -32,6 +32,7 @@ import yaml
 
 from qshield.data import llm_gen
 from qshield.data.filters import has_unannotated_pattern
+from qshield.data.llm_cache import CachingClient
 from qshield.data.llm_gen import BedrockClient, LLMClient
 from qshield.data.sampling import MixConfig, bucket_of, build_mix
 from qshield.data.schema import Example, text_hash, write_jsonl
@@ -94,6 +95,8 @@ class LLMConfig:
     train_topics: list[str] = field(default_factory=list)
     test_styles: list[str] = field(default_factory=list)
     test_topics: list[str] = field(default_factory=list)
+    concurrency: int = 8
+    cache_dir: str | None = None
 
 
 @dataclass
@@ -294,12 +297,13 @@ def _llm_examples(
     styles: list[str],
     topics: list[str],
     rng: random.Random,
+    concurrency: int,
 ) -> tuple[list[Example], Any]:
     if n <= 0:
         return [], None
     factory = ValueFactory(pools, rng)
     specs = llm_gen.make_specs(factory, n, list(LLM_LANGS), styles, topics, rng)
-    examples = list(llm_gen.generate(client, specs, rng, source="llm"))
+    examples = list(llm_gen.generate(client, specs, rng, source="llm", max_workers=concurrency))
     return examples, dataclasses.asdict(llm_gen.generate.stats)  # type: ignore[attr-defined]
 
 
@@ -395,9 +399,15 @@ def _render_readme(stats: dict[str, Any]) -> str:
 def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path:
     """Build ``<out_root>/<version>/`` and return that directory."""
     client: LLMClient | None = None
+    caching: CachingClient | None = None
     if cfg.llm.enabled:
         _check_llm_config(cfg)
         client = _resolve_llm_client(cfg, llm_client)
+        if cfg.llm.cache_dir is not None:
+            if cfg.llm.model_id is None:
+                raise ValueError(_LLM_MISSING_MODEL)  # the cache key must name the model
+            caching = CachingClient(client, Path(cfg.llm.cache_dir), cfg.llm.model_id)
+            client = caching
 
     rng = random.Random(cfg.seed)
     out_dir = cfg.out_root / cfg.version
@@ -456,11 +466,15 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
     llm_stats: dict[str, Any] = {"train": None, "test": None}
     if client is not None:
         llm_train, llm_stats["train"] = _llm_examples(
-            client, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng
+            client, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng,
+            cfg.llm.concurrency,
         )
         llm_test, llm_stats["test"] = _llm_examples(
-            client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng
+            client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng,
+            cfg.llm.concurrency,
         )
+        if caching is not None:
+            llm_stats["cache"] = caching.stats()
 
     # Eval sets are fixed before any train row is augmented (R39). Synthetic dev and test rows are
     # deduplicated by text. Dev then loses every row whose text is a test text.
