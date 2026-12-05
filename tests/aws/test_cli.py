@@ -137,3 +137,36 @@ def test_fetch_inside_job_reads_token_from_secrets_manager(tmp_path, monkeypatch
     assert result.exit_code == 0, result.output
     assert seen == [("kaznerd", "hf_jobtoken0123456", False)]
     assert "hf_jobtoken0123456" not in result.output
+
+
+def test_raw_push_force_flag_is_passed_through(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_push(local, settings, force=False):
+        seen.append(force)
+        from qshield.aws.storage import SyncReport
+
+        return SyncReport()
+
+    monkeypatch.setattr(cli, "push_raw", fake_push)
+    monkeypatch.setattr(cli.AwsSettings, "load", classmethod(lambda cls, *a, **k: object()))
+
+    assert runner.invoke(cli.app, ["raw", "push"]).exit_code == 0
+    assert runner.invoke(cli.app, ["raw", "push", "--force"]).exit_code == 0
+    assert seen == [False, True]
+
+
+def test_raw_push_refusal_is_one_error_line(monkeypatch):
+    from qshield.aws.storage import RawPushError
+
+    def fake_push(local, settings, force=False):
+        raise RawPushError("1 file listed in the remote manifest is missing locally")
+
+    monkeypatch.setattr(cli, "push_raw", fake_push)
+    monkeypatch.setattr(cli.AwsSettings, "load", classmethod(lambda cls, *a, **k: object()))
+
+    result = runner.invoke(cli.app, ["raw", "push"])
+
+    assert result.exit_code == 1
+    assert "Traceback" not in result.output
+    assert len(result.output.strip().splitlines()) == 1

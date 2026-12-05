@@ -550,17 +550,104 @@ def test_raw_pull_detects_manifest_disagreeing_with_body(tmp_path, settings, aws
         pull_raw(settings, tmp_path / "pulled", s3=aws)
 
 
-def test_raw_pull_refuses_file_missing_from_manifest(tmp_path, settings, aws):
+def test_raw_pull_skips_unlisted_remote_key_with_one_warning(tmp_path, settings, aws, caplog):
+    import logging
+
+    from qshield.aws.storage import pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    for i in range(7):
+        aws.put_object(Bucket=BUCKET, Key=f"raw/_staging/extra{i}.txt", Body=b"x")
+    dest = tmp_path / "pulled"
+
+    with caplog.at_level(logging.WARNING):
+        report = pull_raw(settings, dest, s3=aws)
+
+    assert (dest / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert not (dest / "_staging").exists()
+    assert report.transferred == ["raw/a.txt"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "7 unlisted" in warnings[0]
+    assert warnings[0].count("raw/_staging/extra") == 5
+
+
+def test_raw_pull_fails_when_listed_file_absent_in_s3(tmp_path, settings, aws):
     from qshield.aws.storage import ManifestError, pull_raw, push_raw
 
     raw = tmp_path / "raw"
     raw.mkdir()
     (raw / "a.txt").write_text("alpha", encoding="utf-8")
     push_raw(raw, settings, s3=aws)
-    aws.put_object(Bucket=BUCKET, Key="raw/extra.txt", Body=b"x")
+    aws.delete_object(Bucket=BUCKET, Key="raw/a.txt")
 
-    with pytest.raises(ManifestError, match="extra.txt"):
+    with pytest.raises(ManifestError, match="a.txt"):
         pull_raw(settings, tmp_path / "pulled", s3=aws)
+
+
+def _remote_manifest(aws) -> dict:
+    body = aws.get_object(Bucket=BUCKET, Key="raw/_manifest.json")["Body"].read()
+    return json.loads(body)
+
+
+def _job_manifest_with(aws, files: dict[str, bytes]) -> None:
+    """Put objects and a manifest listing them, as a fetch job would leave them."""
+    manifest = {}
+    for rel, body in files.items():
+        aws.put_object(Bucket=BUCKET, Key=f"raw/{rel}", Body=body)
+        manifest[rel] = {"sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}
+    aws.put_object(Bucket=BUCKET, Key="raw/_manifest.json", Body=json.dumps(manifest).encode())
+
+
+def test_raw_push_refuses_when_local_lacks_remote_files(tmp_path, settings, aws):
+    from qshield.aws.storage import RawPushError, push_raw
+
+    _job_manifest_with(aws, {"a.txt": b"alpha", "b.txt": b"beta"})
+    before = _remote_manifest(aws)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "b.txt").write_text("beta", encoding="utf-8")
+
+    with pytest.raises(RawPushError, match="1 file") as excinfo:
+        push_raw(raw, settings, s3=aws)
+
+    assert "a.txt" in str(excinfo.value)
+    assert _remote_manifest(aws) == before
+
+
+def test_raw_push_force_keeps_remote_only_entries(tmp_path, settings, aws):
+    from qshield.aws.storage import push_raw
+
+    _job_manifest_with(aws, {"a.txt": b"alpha", "b.txt": b"old"})
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "b.txt").write_text("beta", encoding="utf-8")
+
+    push_raw(raw, settings, s3=aws, force=True)
+
+    assert _remote_manifest(aws) == {
+        "a.txt": {"sha256": hashlib.sha256(b"alpha").hexdigest(), "size": 5},
+        "b.txt": {"sha256": hashlib.sha256(b"beta").hexdigest(), "size": 4},
+    }
+    assert aws.get_object(Bucket=BUCKET, Key="raw/a.txt")["Body"].read() == b"alpha"
+
+
+def test_raw_push_local_superset_updates_manifest_without_refusing(tmp_path, settings, aws):
+    from qshield.aws.storage import push_raw
+
+    _job_manifest_with(aws, {"b.txt": b"beta"})
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    (raw / "b.txt").write_text("beta", encoding="utf-8")
+
+    push_raw(raw, settings, s3=aws)
+
+    assert _remote_manifest(aws) == json.loads((raw / "_manifest.json").read_text(encoding="utf-8"))
+    assert sorted(_remote_manifest(aws)) == ["a.txt", "b.txt"]
 
 
 def test_raw_pull_without_manifest_falls_back_to_metadata(tmp_path, settings, aws):

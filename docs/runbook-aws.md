@@ -185,7 +185,9 @@ This fills the `raw/` input prefix. Without it the preflight in step 11 reports 
 and NEREL archives are checked against pinned sha256 values during the fetch. The job also writes
 `raw/_manifest.json`, which lists the sha256 and size of every file. `qshield raw pull` checks each download against
 that manifest, and `qshield raw push` writes the same manifest. A pull that fails on a mismatch means the copy in S3 is
-not usable: fetch the raw data again.
+not usable: fetch the raw data again. `qshield raw pull` downloads only the files the manifest lists and warns about
+other objects under `raw/`, such as leftover `_staging` files. `qshield raw push` refuses when the manifest lists files
+that `data/raw` lacks, so it never drops the job's entries; `--force` keeps them.
 
 `qshield raw push` is kept only for data prepared on this machine, for example a corpus you assembled by hand into
 `data/raw`. Do not use it for the five sources above: the job already produces that layout in S3.

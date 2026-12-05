@@ -31,6 +31,7 @@ from qshield.aws.storage import (
     init_cache,
     InvalidVersionError,
     ManifestError,
+    RawPushError,
     VersionExistsError,
     list_datasets,
     pull_dataset,
@@ -64,6 +65,7 @@ app.add_typer(mlflow_app, name="mlflow")
 _CLI_ERRORS = (
     VersionExistsError,
     ManifestError,
+    RawPushError,
     SettingsError,
     ClientError,
     BotoCoreError,
@@ -464,10 +466,14 @@ def dataset_list() -> None:
 
 
 @raw_app.command("push")
-def raw_push() -> None:
+def raw_push(
+    force: bool = typer.Option(
+        False, "--force", help="Push even if the remote manifest lists files missing locally; keeps those entries."
+    ),
+) -> None:
     """Sync data/raw to S3, skipping files whose sha256 already matches."""
     try:
-        report = push_raw(Path("data/raw"), AwsSettings.load())
+        report = push_raw(Path("data/raw"), AwsSettings.load(), force=force)
     except _CLI_ERRORS as exc:
         _fail(exc)
     typer.echo(f"raw push: {len(report.transferred)} uploaded, {len(report.skipped)} unchanged")

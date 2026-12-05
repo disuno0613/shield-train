@@ -35,11 +35,16 @@ def build_manifest(root: Path) -> dict[str, dict[str, Any]]:
     return manifest
 
 
+def manifest_bytes(manifest: dict[str, dict[str, Any]]) -> bytes:
+    """The manifest as the bytes written to disk and uploaded to S3."""
+    return (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def write_manifest(root: Path) -> Path:
     """Write ``root/_manifest.json`` from the files under ``root`` and return its path."""
     root = Path(root)
     target = root / MANIFEST_NAME
-    target.write_text(json.dumps(build_manifest(root), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    target.write_bytes(manifest_bytes(build_manifest(root)))
     return target
 
 

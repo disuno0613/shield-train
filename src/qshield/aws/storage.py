@@ -19,7 +19,7 @@ from typing import Any
 from botocore.exceptions import ClientError
 
 from qshield.aws.settings import AwsSettings, SettingsError
-from qshield.data.raw_manifest import MANIFEST_NAME, load_manifest, write_manifest
+from qshield.data.raw_manifest import MANIFEST_NAME, build_manifest, load_manifest, manifest_bytes, write_manifest
 
 STATS_NAME = "stats.json"
 CARD_NAME = "README.md"
@@ -36,6 +36,10 @@ class VersionExistsError(RuntimeError):
 
 class InvalidVersionError(ValueError):
     """Raised when a dataset version string is not a safe single path segment."""
+
+
+class RawPushError(RuntimeError):
+    """Raised by ``push_raw`` when the local tree lacks files that the remote manifest lists. Pass ``force`` to keep them."""
 
 
 class ManifestError(RuntimeError):
@@ -325,15 +329,51 @@ def list_datasets(s: AwsSettings, s3: Any = None) -> list[str]:
     return sorted(versions)
 
 
-def push_raw(local: Path, s: AwsSettings, s3: Any = None) -> SyncReport:
+def _remote_raw_manifest(client: Any, bucket: str, key: str) -> dict[str, dict[str, Any]] | None:
+    """The remote manifest at ``key``, or None when there is none."""
+    try:
+        client.head_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        if _is_not_found(exc):
+            return None
+        raise
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / MANIFEST_NAME
+        client.download_file(bucket, key, str(target))
+        return _raw_manifest(target)
+
+
+def _examples(names: list[str], limit: int = 5) -> str:
+    shown = ", ".join(names[:limit])
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return shown + more
+
+
+def push_raw(local: Path, s: AwsSettings, s3: Any = None, force: bool = False) -> SyncReport:
     """Upload ``local/**`` to ``<raw_prefix>/``, skipping files whose size and sha256 already match.
 
-    The ``_manifest.json`` written at the top of ``local`` is uploaded too. It is not counted in the report.
+    The manifest at ``<raw_prefix>/_manifest.json`` is updated, and it is not counted in the report. If the remote
+    manifest lists files that ``local`` lacks, the push is refused with ``RawPushError`` unless ``force`` is set.
+    With ``force`` the uploaded manifest is the union: remote entries for files that are not local, and local entries.
+    The local directory's own ``_manifest.json`` always describes the local files only.
     """
     client = _client(s, s3)
     bucket = _bucket(s)
     report = SyncReport()
     local = Path(local)
+    manifest_key = f"{s.raw_prefix}/{MANIFEST_NAME}"
+    remote = _remote_raw_manifest(client, bucket, manifest_key)
+    local_manifest = build_manifest(local)
+    if remote is not None:
+        lacking = sorted(set(remote) - set(local_manifest))
+        if lacking and not force:
+            raise RawPushError(
+                f"{len(lacking)} file(s) listed in {manifest_key} are missing locally, for example "
+                f"{_examples(lacking)}: refusing to overwrite the job's manifest; pass --force to keep them"
+            )
+        union = {**{rel: info for rel, info in remote.items() if rel not in local_manifest}, **local_manifest}
+    else:
+        union = local_manifest
     write_manifest(local)
     for path in sorted(p for p in local.rglob("*") if p.is_file()):
         rel = path.relative_to(local).as_posix()
@@ -346,13 +386,10 @@ def push_raw(local: Path, s: AwsSettings, s3: Any = None) -> SyncReport:
             continue
         client.upload_file(str(path), bucket, key, ExtraArgs={"Metadata": {"sha256": digest}})
         report.transferred.append(key)
-    manifest_path = local / MANIFEST_NAME
-    manifest_key = f"{s.raw_prefix}/{MANIFEST_NAME}"
-    manifest_digest = _sha256(manifest_path)
-    if not _remote_matches(client, bucket, manifest_key, manifest_path.stat().st_size, manifest_digest):
-        client.upload_file(
-            str(manifest_path), bucket, manifest_key, ExtraArgs={"Metadata": {"sha256": manifest_digest}}
-        )
+    body = manifest_bytes(union)
+    manifest_digest = hashlib.sha256(body).hexdigest()
+    if not _remote_matches(client, bucket, manifest_key, len(body), manifest_digest):
+        client.put_object(Bucket=bucket, Key=manifest_key, Body=body, Metadata={"sha256": manifest_digest})
     return report
 
 
@@ -380,6 +417,16 @@ def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
     plan = _plan_downloads(keys, root, dest)
     if manifest is not None:
         _check_against_manifest(manifest, {key[len(root) :] for key, _ in plan})
+        unlisted = [key for key, _ in plan if key[len(root) :] not in manifest]
+        if unlisted:
+            log.warning(
+                "skipping %d unlisted object(s) under %s, not in %s, for example %s",
+                len(unlisted),
+                root,
+                MANIFEST_NAME,
+                ", ".join(unlisted[:5]),
+            )
+        plan = [(key, target) for key, target in plan if key[len(root) :] in manifest]
     for key, target in plan:
         if manifest is not None:
             rel = key[len(root) :]
@@ -411,13 +458,10 @@ def _raw_manifest(path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _check_against_manifest(manifest: dict[str, dict[str, Any]], present: set[str]) -> None:
-    """Every listed file must be in S3, and every file in S3 must be listed. Raises ``ManifestError`` otherwise."""
+    """Every listed file must be in S3. Raises ``ManifestError`` otherwise."""
     missing = sorted(set(manifest) - present)
     if missing:
         raise ManifestError(f"{MANIFEST_NAME} lists {missing} but S3 does not hold them")
-    unlisted = sorted(present - set(manifest))
-    if unlisted:
-        raise ManifestError(f"{unlisted} in S3 are not listed in {MANIFEST_NAME}")
 
 
 def _pull_listed(
