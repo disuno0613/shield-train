@@ -18,7 +18,7 @@ def test_digits_and_punct_split():
 
 
 def test_offsets_exact_with_nbsp():
-    text = "99 06 21"
+    text = "99 06 21"
     toks = pretokenize(text)
     assert [(t.start, t.end) for t in toks] == [(0, 2), (3, 5), (6, 8)]
     assert all(text[t.start:t.end] == t.text for t in toks)
@@ -95,3 +95,47 @@ def test_make_example_fills_fields():
     assert ex.spans == [Span(0, 14, "PERSON")]
     assert ex.annotated_labels == frozenset({"PERSON"})
     assert ex.is_hard_negative is False
+
+
+def test_whitespace_edge_span_is_trimmed():
+    assert spans_to_bio(pretokenize("Aidar Nurlanov "), [Span(0, 15, "PERSON")]) == [
+        "B-PERSON",
+        "I-PERSON",
+    ]
+    assert spans_to_bio(pretokenize(" Aidar Nurlanov"), [Span(0, 15, "PERSON")]) == [
+        "B-PERSON",
+        "I-PERSON",
+    ]
+
+
+def test_all_whitespace_span_raises():
+    with pytest.raises(SpanAlignmentError):
+        spans_to_bio(pretokenize("a  b"), [Span(1, 3, "ORG")])
+
+
+def test_overlapping_spans_raise():
+    toks = pretokenize("Aidar Nurlanov Almaty")
+    with pytest.raises(SpanAlignmentError):
+        spans_to_bio(toks, [Span(0, 14, "PERSON"), Span(6, 14, "ORG")])
+
+
+def test_bio_length_mismatch_raises():
+    toks = pretokenize("Aidar Nurlanov")
+    with pytest.raises(ValueError):
+        bio_to_spans(toks, ["B-PERSON"])
+
+
+def test_make_example_sorts_spans():
+    ex = make_example(
+        "Aidar Nurlanov lives in Almaty",
+        [Span(24, 30, "ADDRESS"), Span(0, 14, "PERSON")],
+        id="e2",
+        lang="en",
+        script="latn",
+        source="synthetic",
+        is_synthetic=True,
+        is_augmented=False,
+        annotated_labels=frozenset({"PERSON", "ADDRESS"}),
+    )
+    assert ex.spans == [Span(0, 14, "PERSON"), Span(24, 30, "ADDRESS")]
+    assert ex.tags[0] == "B-PERSON" and ex.tags[-1] == "B-ADDRESS"

@@ -32,18 +32,41 @@ def pretokenize(text: str) -> list[Token]:
     return [Token(m.group(0), m.start(), m.end()) for m in _TOKEN_RE.finditer(text)]
 
 
+def _span_token_range(tokens: Sequence[Token], sp: Span) -> tuple[int, int]:
+    """Return the inclusive token index range covered by ``sp``.
+
+    Whitespace at either span edge is trimmed. Every non-whitespace character
+    belongs to a token, so any gap between tokens is whitespace. A boundary
+    strictly inside a token, or a span with no tokens in it, raises.
+    """
+    first = next((i for i, t in enumerate(tokens) if t.end > sp.start), None)
+    last = next((i for i in range(len(tokens) - 1, -1, -1) if tokens[i].start < sp.end), None)
+    if first is None or last is None or last < first:
+        raise SpanAlignmentError(
+            f"span [{sp.start}, {sp.end}) {sp.label!r} is empty or contains only whitespace"
+        )
+    if tokens[first].start < sp.start:
+        raise SpanAlignmentError(
+            f"span start {sp.start} {sp.label!r} falls inside token {tokens[first].text!r}"
+        )
+    if tokens[last].end > sp.end:
+        raise SpanAlignmentError(
+            f"span end {sp.end} {sp.label!r} falls inside token {tokens[last].text!r}"
+        )
+    return first, last
+
+
 def spans_to_bio(tokens: Sequence[Token], spans: Iterable[Span]) -> list[str]:
+    """Convert character spans to BIO tags over ``tokens``.
+
+    Whitespace at span edges is trimmed before alignment. Raises
+    ``SpanAlignmentError`` if a boundary falls inside a token, a span contains
+    no tokens, or two spans overlap. Callers that process many examples must
+    catch ``SpanAlignmentError`` per example.
+    """
     tags = ["O"] * len(tokens)
-    start_index = {t.start: i for i, t in enumerate(tokens)}
-    end_index = {t.end: i for i, t in enumerate(tokens)}
     for sp in spans:
-        if sp.start not in start_index or sp.end not in end_index:
-            raise SpanAlignmentError(
-                f"span [{sp.start}, {sp.end}) {sp.label!r} does not align to token boundaries"
-            )
-        first, last = start_index[sp.start], end_index[sp.end]
-        if last < first:
-            raise SpanAlignmentError(f"empty or inverted span [{sp.start}, {sp.end}) {sp.label!r}")
+        first, last = _span_token_range(tokens, sp)
         for j in range(first, last + 1):
             if tags[j] != "O":
                 raise SpanAlignmentError(
