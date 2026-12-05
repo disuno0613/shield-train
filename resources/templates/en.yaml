@@ -1,0 +1,362 @@
+# English templates. Slots are {name:TYPE}; see qshield.data.synth.templates.SLOT_LABELS.
+# Split is assigned so that every 5th positive and every 5th hard negative is held out.
+- id: en-001
+  split: train
+  hard_negative: false
+  text: "Write an email to the client {p:person} about opening an account, IIN {i:iin}."
+- id: en-002
+  split: train
+  hard_negative: false
+  text: "Client {p:person}, IIN {i:iin}, phone {ph:phone}."
+- id: en-003
+  split: train
+  hard_negative: false
+  text: "Payment under contract {c:contract} totalled {f:financial}."
+- id: en-004
+  split: train
+  hard_negative: false
+  text: "Responsible person: {p:person}, address: {a:address}."
+- id: en-005
+  split: heldout
+  hard_negative: false
+  text: "Account holder {p:person}, IBAN {ib:iban}, amount {m:financial_bare} KZT."
+- id: en-006
+  split: train
+  hard_negative: false
+  text: "Date of birth: {dob:dob}, IIN {i:iin}, full name {p:person}."
+- id: en-007
+  split: train
+  hard_negative: false
+  text: "Card number {cd:card}, holder {p:person}, account {ac:account}."
+- id: en-008
+  split: train
+  hard_negative: false
+  text: "ID card {idc:id_card} issued on {d:date} to {p:person}."
+- id: en-009
+  split: train
+  hard_negative: false
+  text: "{o:org} transferred {f:financial} to the bank account."
+- id: en-010
+  split: heldout
+  hard_negative: false
+  text: "Invoice from {o:org}, total {f:financial}, contract {c:contract}."
+- id: en-011
+  split: train
+  hard_negative: false
+  text: "Employee {p:person}, IIN {i:iin}, position {jb:job}, employer {o:org}."
+- id: en-012
+  split: train
+  hard_negative: false
+  text: "CV: {p:person}, born {dob:dob}, phone {ph:phone}, email {e:email}."
+- id: en-013
+  split: train
+  hard_negative: false
+  text: "Please pull the records for {p:person}: IIN {i:iin} or passport {pp:passport}."
+- id: en-014
+  split: train
+  hard_negative: false
+  text: "Project {j:project} received funding of {f:financial} this quarter."
+- id: en-015
+  split: heldout
+  hard_negative: false
+  text: "Under the {j:project} programme, {o:org} became a partner."
+- id: en-016
+  split: train
+  hard_negative: false
+  text: "Letter to {p:person}, address {a:address}, dated {d:date}."
+- id: en-017
+  split: train
+  hard_negative: false
+  text: "Please call {p:person} back on {ph:phone} tomorrow."
+- id: en-018
+  split: train
+  hard_negative: false
+  text: "Order payment {f:financial}, card {cd:card}, holder {p:person}."
+- id: en-019
+  split: train
+  hard_negative: false
+  text: "BIN {b:bin} of {o:org}, bank account {ac:account}."
+- id: en-020
+  split: heldout
+  hard_negative: false
+  text: "Contact details: {p:person}, IIN {i:iin}, phone {ph:phone}, email {e:email}."
+- id: en-021
+  split: train
+  hard_negative: false
+  text: "Help me draft a letter to {p:person} at {a:address}."
+- id: en-022
+  split: train
+  hard_negative: false
+  text: "Agreement {c:contract} signed, {o:org} will pay {f:financial}."
+- id: en-023
+  split: train
+  hard_negative: false
+  text: "Employee {p:person} left the company on {d:date}, IIN {i:iin}."
+- id: en-024
+  split: train
+  hard_negative: false
+  text: "Transfer to IBAN {ib:iban} in the name of {p:person}, amount {f:financial}."
+- id: en-025
+  split: heldout
+  hard_negative: false
+  text: "Document {idc:id_card}, date of birth {dob:dob}, holder {p:person}."
+- id: en-026
+  split: train
+  hard_negative: false
+  text: "Company {o:org}, registered address {a:address}, BIN {b:bin}."
+- id: en-027
+  split: train
+  hard_negative: false
+  text: "Hello, my name is {p:person}, IIN {i:iin}, my number is {ph:phone}."
+- id: en-028
+  split: train
+  hard_negative: false
+  text: "Request {c:contract}: {p:person} asks for {f:financial}."
+- id: en-029
+  split: train
+  hard_negative: false
+  text: "Project name {j:project}, owner {p:person}, start date {d:date}."
+- id: en-030
+  split: heldout
+  hard_negative: false
+  text: "The receipt shows {f:financial} paid by card {cd:card}."
+- id: en-031
+  split: train
+  hard_negative: false
+  text: "HR file: {p:person}, IIN {i:iin}, role {jb:job}, hired {d:date}."
+- id: en-032
+  split: train
+  hard_negative: false
+  text: "Payment order: beneficiary {o:org}, amount {f:financial}, account {ac:account}."
+- id: en-033
+  split: train
+  hard_negative: false
+  text: "Contract {c:contract} between {o:org} and {p:person}."
+- id: en-034
+  split: train
+  hard_negative: false
+  text: "Home address {a:address}, resident {p:person}, phone {ph:phone}."
+- id: en-035
+  split: heldout
+  hard_negative: false
+  text: "{p:person} sent {m:financial_bare} KZT, IBAN {ib:iban}."
+- id: en-036
+  split: train
+  hard_negative: false
+  text: "Hi {p:person}! Your IIN {i:iin} is confirmed and card {cd:card} is linked."
+- id: en-037
+  split: train
+  hard_negative: false
+  text: "Passport {pp:passport}, holder {p:person}, born {dob:dob}."
+- id: en-038
+  split: train
+  hard_negative: false
+  text: "Address: {a:address}. Contact: {p:person}, {ph:phone}."
+- id: en-039
+  split: train
+  hard_negative: false
+  text: "Salary {m:financial_bare} KZT, employee {p:person}, role {jb:job}."
+- id: en-040
+  split: heldout
+  hard_negative: false
+  text: "Project {j:project} agreement with {o:org} signed, amount {f:financial}."
+- id: en-041
+  split: train
+  hard_negative: false
+  text: "{o:org} paid {f:financial} into account {ac:account}."
+- id: en-042
+  split: train
+  hard_negative: false
+  text: "Applicant {p:person}, IIN {i:iin}, address {a:address}."
+- id: en-043
+  split: train
+  hard_negative: false
+  text: "Order {c:contract}: employee {p:person} was transferred to another unit."
+- id: en-044
+  split: train
+  hard_negative: false
+  text: "I, {p:person}, will submit the papers to {o:org} on {d:date}."
+- id: en-045
+  split: heldout
+  hard_negative: false
+  text: "Cardholder {p:person}, number {cd:card}, expiry {d:date}."
+- id: en-046
+  split: train
+  hard_negative: false
+  text: "Date: {d:date}. Client: {p:person}. Amount: {f:financial}."
+- id: en-047
+  split: train
+  hard_negative: false
+  text: "Contract lead {p:person}, phone {ph:phone}, IIN {i:iin}."
+- id: en-048
+  split: train
+  hard_negative: false
+  text: "Order {c:contract} needs {f:financial} paid to {p:person}."
+- id: en-049
+  split: train
+  hard_negative: false
+  text: "In one thread {p:person} and {o:org} launched {j:project}."
+- id: en-050
+  split: heldout
+  hard_negative: false
+  text: "Please confirm IIN {i:iin} and account number {ac:account} for the client."
+- id: en-051
+  split: train
+  hard_negative: false
+  text: "Employer: {o:org}. Employee: {p:person}. Position: {jb:job}."
+- id: en-052
+  split: train
+  hard_negative: false
+  text: "Service fee {f:financial}, contract {c:contract}, date {d:date}."
+- id: en-053
+  split: train
+  hard_negative: false
+  text: "The number {ph:phone} is registered to {p:person}."
+- id: en-054
+  split: train
+  hard_negative: false
+  text: "Reach out to {p:person}: {ph:phone}, {e:email}."
+- id: en-055
+  split: heldout
+  hard_negative: false
+  text: "Company {o:org}, located at {a:address}."
+- id: en-056
+  split: train
+  hard_negative: false
+  text: "Identity of {p:person} verified with passport {pp:passport}."
+- id: en-057
+  split: train
+  hard_negative: false
+  text: "ID {idc:id_card}, {p:person}, IIN {i:iin}."
+- id: en-058
+  split: train
+  hard_negative: false
+  text: "Finance report: {o:org}, {m:financial_bare} KZT, {d:date}."
+- id: en-059
+  split: train
+  hard_negative: false
+  text: "Codename of the project {j:project}, owner {p:person}."
+- id: en-060
+  split: heldout
+  hard_negative: false
+  text: "Documents: IIN {i:iin}, IBAN {ib:iban}, card {cd:card}, holder {p:person}."
+- id: en-n01
+  split: train
+  hard_negative: true
+  text: "Order number {q:quantity} was placed in {y:year}."
+- id: en-n02
+  split: train
+  hard_negative: true
+  text: "Sales in {ci:city} grew by {pc:percent} last year."
+- id: en-n03
+  split: train
+  hard_negative: true
+  text: "Version {v:version} shipped with {q:quantity} fixes."
+- id: en-n04
+  split: train
+  hard_negative: true
+  text: "Order reference {bi:bad_iin} was accepted, delivery in {q:quantity} days."
+- id: en-n05
+  split: heldout
+  hard_negative: true
+  text: "Looking for a {jb:job} role, with {y:year} years of experience."
+- id: en-n06
+  split: train
+  hard_negative: true
+  text: "There are {q:quantity} flights between {ci:city} and {ci2:city}."
+- id: en-n07
+  split: train
+  hard_negative: true
+  text: "We bought {q:quantity} units and prices fell by {pc:percent}."
+- id: en-n08
+  split: train
+  hard_negative: true
+  text: "She moved to {ci:city} in {y:year}."
+- id: en-n09
+  split: train
+  hard_negative: true
+  text: "The {v:version} update fixed {q:quantity} bugs."
+- id: en-n10
+  split: heldout
+  hard_negative: true
+  text: "Code {bi:bad_iin} did not pass the validation check."
+- id: en-n11
+  split: train
+  hard_negative: true
+  text: "The office has {q:quantity} desks and grew by {pc:percent}."
+- id: en-n12
+  split: train
+  hard_negative: true
+  text: "{y:year} annual review: revenue growth of {pc:percent}."
+- id: en-n13
+  split: train
+  hard_negative: true
+  text: "Searching for a new {jb:job} position since {y:year}."
+- id: en-n14
+  split: train
+  hard_negative: true
+  text: "Warehouse in {ci:city} with {q:quantity} boxes on pallets."
+- id: en-n15
+  split: heldout
+  hard_negative: true
+  text: "Release {v:version} came out in {y:year}."
+- id: en-n16
+  split: train
+  hard_negative: true
+  text: "We need {q:quantity} litres of water for the {ci:city} branch."
+- id: en-n17
+  split: train
+  hard_negative: true
+  text: "The class has {q:quantity} pupils in the {y:year} school year."
+- id: en-n18
+  split: train
+  hard_negative: true
+  text: "Summary: {ci:city}, {y:year}, {pc:percent}."
+- id: en-n19
+  split: train
+  hard_negative: true
+  text: "Load at {pc:percent}, disk size {q:quantity} GB."
+- id: en-n20
+  split: heldout
+  hard_negative: true
+  text: "Registration code {bi:bad_iin} was entered wrongly."
+- id: en-n21
+  split: train
+  hard_negative: true
+  text: "{q:quantity} hours of work per week, role {jb:job}."
+- id: en-n22
+  split: train
+  hard_negative: true
+  text: "A school opened in {ci:city} in {y:year}."
+- id: en-n23
+  split: train
+  hard_negative: true
+  text: "Server runs version {v:version} of the software."
+- id: en-n24
+  split: train
+  hard_negative: true
+  text: "Percentage {pc:percent}, category {jb:job}."
+- id: en-n25
+  split: heldout
+  hard_negative: true
+  text: "An extra {q:quantity} items, {y:year} model year."
+- id: en-n26
+  split: train
+  hard_negative: true
+  text: "Record {bi:bad_iin} failed the check."
+- id: en-n27
+  split: train
+  hard_negative: true
+  text: "A book about the history of {ci:city} in {y:year}."
+- id: en-n28
+  split: train
+  hard_negative: true
+  text: "The sale runs with {pc:percent} off for {q:quantity} customers."
+- id: en-n29
+  split: train
+  hard_negative: true
+  text: "Template file {v:version} has {q:quantity} pages."
+- id: en-n30
+  split: heldout
+  hard_negative: true
+  text: "Kazakhstan, {ci:city}, {y:year}, {pc:percent} are just numbers."

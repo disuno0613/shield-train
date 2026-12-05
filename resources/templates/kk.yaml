@@ -1,0 +1,362 @@
+# Kazakh (Cyrillic) templates. Slots are {name:TYPE}; see qshield.data.synth.templates.SLOT_LABELS.
+# Every 5th positive (kk-005, kk-010, ...) and every 5th hard negative is held out.
+- id: kk-001
+  split: train
+  hard_negative: false
+  text: "Маған {p:person} атына шот ашу үшін құжаттар дайындау керек, ИИН {i:iin}."
+- id: kk-002
+  split: train
+  hard_negative: false
+  text: "Клиент {p:person}, ИИН {i:iin}, байланыс телефоны {ph:phone}."
+- id: kk-003
+  split: train
+  hard_negative: false
+  text: "Шарт {c:contract} бойынша төлем {f:financial} көлемінде жасалды."
+- id: kk-004
+  split: train
+  hard_negative: false
+  text: "Жауапты тұлға: {p:person}, мекенжайы: {a:address}."
+- id: kk-005
+  split: heldout
+  hard_negative: false
+  text: "Шот иесі {p:person}, IBAN {ib:iban}, сома {m:financial_bare} тг."
+- id: kk-006
+  split: train
+  hard_negative: false
+  text: "Туған күні: {dob:dob}, ИИН {i:iin}, аты-жөні {p:person}."
+- id: kk-007
+  split: train
+  hard_negative: false
+  text: "Карта нөмірі {cd:card}, иесі {p:person}, шот {ac:account}."
+- id: kk-008
+  split: train
+  hard_negative: false
+  text: "Жеке куәлік {idc:id_card} берілді, иесі {p:person}, күні {d:date}."
+- id: kk-009
+  split: train
+  hard_negative: false
+  text: "{o:org} компаниясы {f:financial} көлемінде төлем жасады."
+- id: kk-010
+  split: heldout
+  hard_negative: false
+  text: "Инвойс: {o:org}, сома {f:financial}, шарт {c:contract}."
+- id: kk-011
+  split: train
+  hard_negative: false
+  text: "Қызметкер {p:person}, ИИН {i:iin}, лауазымы {jb:job}, жұмыс орны {o:org}."
+- id: kk-012
+  split: train
+  hard_negative: false
+  text: "Резюме: {p:person}, туған жылы {dob:dob}, тел. {ph:phone}, email {e:email}."
+- id: kk-013
+  split: train
+  hard_negative: false
+  text: "Маған {p:person} туралы ақпарат керек: ИИН {i:iin} немесе паспорт {pp:passport}."
+- id: kk-014
+  split: train
+  hard_negative: false
+  text: "Жоба {j:project} бойынша қаржы бөлінді: {f:financial}."
+- id: kk-015
+  split: heldout
+  hard_negative: false
+  text: "Жоба {j:project} аясында {o:org} серіктес болды."
+- id: kk-016
+  split: train
+  hard_negative: false
+  text: "Хат: {p:person} мырзаға, мекенжайы {a:address}, күні {d:date}."
+- id: kk-017
+  split: train
+  hard_negative: false
+  text: "Мен {p:person} ұялы телефонына {ph:phone} хабарласуым керек."
+- id: kk-018
+  split: train
+  hard_negative: false
+  text: "Тапсырыс бойынша төлем {f:financial}, карта {cd:card}, иесі {p:person}."
+- id: kk-019
+  split: train
+  hard_negative: false
+  text: "БИН {b:bin} компания {o:org}, есепшот {ac:account}."
+- id: kk-020
+  split: heldout
+  hard_negative: false
+  text: "Ақпарат: {p:person}, ИИН {i:iin}, тел {ph:phone}, электрондық пошта {e:email}."
+- id: kk-021
+  split: train
+  hard_negative: false
+  text: "Клиентке хат жазуға көмектесіңіз: {p:person}, {a:address}."
+- id: kk-022
+  split: train
+  hard_negative: false
+  text: "Келісім-шарт {c:contract} аясында {o:org} {f:financial} төледі."
+- id: kk-023
+  split: train
+  hard_negative: false
+  text: "Қызметкер {p:person} {d:date} күні жұмыстан шықты, ИИН {i:iin}."
+- id: kk-024
+  split: train
+  hard_negative: false
+  text: "IBAN {ib:iban} нөмірі бойынша {p:person} аударым жасады, сома {f:financial}."
+- id: kk-025
+  split: heldout
+  hard_negative: false
+  text: "Құжат нөмірі {idc:id_card}, туған күні {dob:dob}, иесі {p:person}."
+- id: kk-026
+  split: train
+  hard_negative: false
+  text: "Компания {o:org}, мекенжайы {a:address}, БСН {b:bin}."
+- id: kk-027
+  split: train
+  hard_negative: false
+  text: "Сәлеметсіз бе, менің атым {p:person}, ИИН {i:iin}, нөмірім {ph:phone}."
+- id: kk-028
+  split: train
+  hard_negative: false
+  text: "Өтінім {c:contract}: {p:person} {f:financial} сұрайды."
+- id: kk-029
+  split: train
+  hard_negative: false
+  text: "Жобаның атауы {j:project}, жауапты {p:person}, басталған күні {d:date}."
+- id: kk-030
+  split: heldout
+  hard_negative: false
+  text: "Чек бойынша {f:financial} төленді, карта {cd:card}."
+- id: kk-031
+  split: train
+  hard_negative: false
+  text: "Кадрлар бөлімі: {p:person}, ИИН {i:iin}, {jb:job} лауазымы, {d:date} жылы қабылданған."
+- id: kk-032
+  split: train
+  hard_negative: false
+  text: "Төлем тапсырмасы: алушы {o:org}, сома {f:financial}, есепшот {ac:account}."
+- id: kk-033
+  split: train
+  hard_negative: false
+  text: "Шарт {c:contract}, тараптар: {o:org} және {p:person}."
+- id: kk-034
+  split: train
+  hard_negative: false
+  text: "Үй мекенжайы {a:address}, тұрғын {p:person}, тел. {ph:phone}."
+- id: kk-035
+  split: heldout
+  hard_negative: false
+  text: "{p:person} ақшаны {m:financial_bare} тг көлемінде аударды, IBAN {ib:iban}."
+- id: kk-036
+  split: train
+  hard_negative: false
+  text: "Сәлем, {p:person}! Сіздің ИИН {i:iin} расталды, карта {cd:card} байланыстырылды."
+- id: kk-037
+  split: train
+  hard_negative: false
+  text: "Паспорт {pp:passport}, иесі {p:person}, туған күні {dob:dob}."
+- id: kk-038
+  split: train
+  hard_negative: false
+  text: "Мекенжай: {a:address}. Байланыс: {p:person}, {ph:phone}."
+- id: kk-039
+  split: train
+  hard_negative: false
+  text: "Жалақы {m:financial_bare} тг, қызметкер {p:person}, лауазымы {jb:job}."
+- id: kk-040
+  split: heldout
+  hard_negative: false
+  text: "Жоба {j:project} бойынша {o:org} компаниясымен келісім жасалды, сома {f:financial}."
+- id: kk-041
+  split: train
+  hard_negative: false
+  text: "Ұйым {o:org} шотына {f:financial} аударылды, шот {ac:account}."
+- id: kk-042
+  split: train
+  hard_negative: false
+  text: "Өтініш иесі {p:person}, ИИН {i:iin}, мекенжайы {a:address}."
+- id: kk-043
+  split: train
+  hard_negative: false
+  text: "Бұйрық {c:contract} бойынша қызметкер {p:person} жұмыстан босатылды."
+- id: kk-044
+  split: train
+  hard_negative: false
+  text: "Мен {p:person} {d:date} күні {o:org} кеңсесіне барамын."
+- id: kk-045
+  split: heldout
+  hard_negative: false
+  text: "Карта иесі {p:person}, нөмір {cd:card}, мерзімі {d:date}."
+- id: kk-046
+  split: train
+  hard_negative: false
+  text: "Күні: {d:date}. Клиент: {p:person}. Сома: {f:financial}."
+- id: kk-047
+  split: train
+  hard_negative: false
+  text: "Шарт бойынша жауапты {p:person}, телефон {ph:phone}, ИИН {i:iin}."
+- id: kk-048
+  split: train
+  hard_negative: false
+  text: "Тапсырыс {c:contract} үшін {f:financial} төлеу керек, алушы {p:person}."
+- id: kk-049
+  split: train
+  hard_negative: false
+  text: "Бір сөйлемде {p:person} мен {o:org} жобаны {j:project} бастады."
+- id: kk-050
+  split: heldout
+  hard_negative: false
+  text: "ИИН {i:iin} және банк шоты {ac:account} туралы ақпарат сұраймын."
+- id: kk-051
+  split: train
+  hard_negative: false
+  text: "Жұмыс беруші: {o:org}. Қызметкер: {p:person}. Лауазымы: {jb:job}."
+- id: kk-052
+  split: train
+  hard_negative: false
+  text: "Қызметтің құны {f:financial}, шарт {c:contract}, күні {d:date}."
+- id: kk-053
+  split: train
+  hard_negative: false
+  text: "Сіздің {p:person} атыңызға тіркелген нөмір {ph:phone}."
+- id: kk-054
+  split: train
+  hard_negative: false
+  text: "Хабарласыңыз: {p:person}, {ph:phone}, {e:email}."
+- id: kk-055
+  split: heldout
+  hard_negative: false
+  text: "Мекенжайы {a:address} болатын {o:org} компаниясы."
+- id: kk-056
+  split: train
+  hard_negative: false
+  text: "Паспорт {pp:passport} бойынша {p:person} куәландырылды."
+- id: kk-057
+  split: train
+  hard_negative: false
+  text: "Жеке куәлік {idc:id_card}, {p:person}, ИИН {i:iin}."
+- id: kk-058
+  split: train
+  hard_negative: false
+  text: "Қаржы есебі: {o:org}, {m:financial_bare} тг, {d:date}."
+- id: kk-059
+  split: train
+  hard_negative: false
+  text: "Жобаның кодтық атауы {j:project}, иесі {p:person}."
+- id: kk-060
+  split: heldout
+  hard_negative: false
+  text: "Құжаттар: ИИН {i:iin}, IBAN {ib:iban}, карта {cd:card}, иесі {p:person}."
+- id: kk-n01
+  split: train
+  hard_negative: true
+  text: "Бұйрық саны {q:quantity}, {y:year} жылы қабылданды."
+- id: kk-n02
+  split: train
+  hard_negative: true
+  text: "{ci:city} қаласында {pc:percent} өсім байқалды."
+- id: kk-n03
+  split: train
+  hard_negative: true
+  text: "Нұсқа {v:version} шығарылды, {y:year} ж."
+- id: kk-n04
+  split: train
+  hard_negative: true
+  text: "Тапсырыс нөмірі {bi:bad_iin} болды, жеткізілді {q:quantity}."
+- id: kk-n05
+  split: heldout
+  hard_negative: true
+  text: "Қызметкер лауазымы {jb:job}, тәжірибесі {y:year} жыл."
+- id: kk-n06
+  split: train
+  hard_negative: true
+  text: "{ci:city} мен {ci2:city} арасында {q:quantity} рейс."
+- id: kk-n07
+  split: train
+  hard_negative: true
+  text: "Өнім {q:quantity} дана, баға {pc:percent} арзандады."
+- id: kk-n08
+  split: train
+  hard_negative: true
+  text: "Ол {y:year} жылы {ci:city} қаласына көшті."
+- id: kk-n09
+  split: train
+  hard_negative: true
+  text: "Версия {v:version} жаңартылды, {q:quantity} қате түзетілді."
+- id: kk-n10
+  split: heldout
+  hard_negative: true
+  text: "Құжат {bi:bad_iin} жарамсыз деп танылды."
+- id: kk-n11
+  split: train
+  hard_negative: true
+  text: "Кеңседе {q:quantity} орын бар, ауданы {pc:percent} кеңейді."
+- id: kk-n12
+  split: train
+  hard_negative: true
+  text: "{y:year} жылғы есеп: {pc:percent} табыс өсімі."
+- id: kk-n13
+  split: train
+  hard_negative: true
+  text: "Жаңа {jb:job} іздеп жүрмін, {y:year} жылдан бері."
+- id: kk-n14
+  split: train
+  hard_negative: true
+  text: "Қойма {ci:city} қаласында, {q:quantity} жәшік."
+- id: kk-n15
+  split: heldout
+  hard_negative: true
+  text: "Бағдарлама {v:version} нұсқасында {y:year} шығарылған."
+- id: kk-n16
+  split: train
+  hard_negative: true
+  text: "Ауыз су {q:quantity} литр, {ci:city} филиалы."
+- id: kk-n17
+  split: train
+  hard_negative: true
+  text: "Сынып {q:quantity} оқушы, {y:year} оқу жылы."
+- id: kk-n18
+  split: train
+  hard_negative: true
+  text: "Ақпарат: {ci:city}, {y:year}, {pc:percent}."
+- id: kk-n19
+  split: train
+  hard_negative: true
+  text: "Жүктеме {pc:percent}, дискі {q:quantity} ГБ."
+- id: kk-n20
+  split: heldout
+  hard_negative: true
+  text: "Тіркеу нөмірі {bi:bad_iin} қате енгізілді."
+- id: kk-n21
+  split: train
+  hard_negative: true
+  text: "Аптасына {q:quantity} сағат жұмыс, {jb:job} лауазымы."
+- id: kk-n22
+  split: train
+  hard_negative: true
+  text: "{ci:city} қаласында {y:year} жылы ашылған мектеп."
+- id: kk-n23
+  split: train
+  hard_negative: true
+  text: "Серверде {v:version} нұсқасы орнатылған."
+- id: kk-n24
+  split: train
+  hard_negative: true
+  text: "Пайыз {pc:percent}, санаты {jb:job}."
+- id: kk-n25
+  split: heldout
+  hard_negative: true
+  text: "Бағасы {q:quantity} қосымша, {y:year} жылғы модель."
+- id: kk-n26
+  split: train
+  hard_negative: true
+  text: "Жазба {bi:bad_iin} коды тексерілмеді."
+- id: kk-n27
+  split: train
+  hard_negative: true
+  text: "{y:year} жылғы {ci:city} тарихы туралы кітап."
+- id: kk-n28
+  split: train
+  hard_negative: true
+  text: "Науқан {pc:percent} дейін жүреді, {q:quantity} адам қатысты."
+- id: kk-n29
+  split: train
+  hard_negative: true
+  text: "Үлгі {v:version} файлы, {q:quantity} бет."
+- id: kk-n30
+  split: heldout
+  hard_negative: true
+  text: "Қазақстан {ci:city} {y:year} {pc:percent} — бұл сан ғана."

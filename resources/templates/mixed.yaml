@@ -1,0 +1,362 @@
+# Code-switched templates: kk, ru and en mixed within one sentence. Slots are {name:TYPE}.
+# Split is assigned so that every 5th positive and every 5th hard negative is held out.
+- id: mx-001
+  split: train
+  hard_negative: false
+  text: "Please, {p:person} үшін account ашу керек, ИИН {i:iin}."
+- id: mx-002
+  split: train
+  hard_negative: false
+  text: "Клиент {p:person}, phone {ph:phone}, ИИН {i:iin} — please check."
+- id: mx-003
+  split: train
+  hard_negative: false
+  text: "Contract {c:contract} бойынша payment {f:financial} жасалды."
+- id: mx-004
+  split: train
+  hard_negative: false
+  text: "Responsible: {p:person}, мекенжайы {a:address}, ok?"
+- id: mx-005
+  split: heldout
+  hard_negative: false
+  text: "Шот иесі {p:person}, IBAN {ib:iban}, amount {m:financial_bare} тг."
+- id: mx-006
+  split: train
+  hard_negative: false
+  text: "Date of birth {dob:dob}, ИИН {i:iin}, аты-жөні {p:person}."
+- id: mx-007
+  split: train
+  hard_negative: false
+  text: "Карта {cd:card}, holder {p:person}, счёт {ac:account}."
+- id: mx-008
+  split: train
+  hard_negative: false
+  text: "ID card {idc:id_card} берілді, иесі {p:person}, date {d:date}."
+- id: mx-009
+  split: train
+  hard_negative: false
+  text: "{o:org} компаниясы {f:financial} transferred on time."
+- id: mx-010
+  split: heldout
+  hard_negative: false
+  text: "Invoice: {o:org}, сумма {f:financial}, договор {c:contract}, thanks."
+- id: mx-011
+  split: train
+  hard_negative: false
+  text: "Сотрудник {p:person}, ИИН {i:iin}, position {jb:job}, работает в {o:org}."
+- id: mx-012
+  split: train
+  hard_negative: false
+  text: "CV: {p:person}, туған жылы {dob:dob}, тел {ph:phone}, email {e:email}."
+- id: mx-013
+  split: train
+  hard_negative: false
+  text: "Нужна справка по {p:person}: ИИН {i:iin} or passport {pp:passport}."
+- id: mx-014
+  split: train
+  hard_negative: false
+  text: "По проекту {j:project} funding составил {f:financial} в этом квартале."
+- id: mx-015
+  split: heldout
+  hard_negative: false
+  text: "В рамках {j:project} программы {o:org} became a partner."
+- id: mx-016
+  split: train
+  hard_negative: false
+  text: "Хат: {p:person} мырзаға, address {a:address}, күні {d:date}."
+- id: mx-017
+  split: train
+  hard_negative: false
+  text: "Пожалуйста, call {p:person} back по номеру {ph:phone}."
+- id: mx-018
+  split: train
+  hard_negative: false
+  text: "Оплата {f:financial}, card {cd:card}, держатель {p:person}."
+- id: mx-019
+  split: train
+  hard_negative: false
+  text: "БИН {b:bin} компания {o:org}, bank account {ac:account}."
+- id: mx-020
+  split: heldout
+  hard_negative: false
+  text: "Контакты: {p:person}, ИИН {i:iin}, тел {ph:phone}, почта {e:email}."
+- id: mx-021
+  split: train
+  hard_negative: false
+  text: "Клиентке хат жаз: {p:person}, address {a:address}."
+- id: mx-022
+  split: train
+  hard_negative: false
+  text: "Келісім-шарт {c:contract} аясында {o:org} paid {f:financial}."
+- id: mx-023
+  split: train
+  hard_negative: false
+  text: "Қызметкер {p:person} {d:date} күні left the company, ИИН {i:iin}."
+- id: mx-024
+  split: train
+  hard_negative: false
+  text: "Transfer to IBAN {ib:iban} аты {p:person}, сумма {f:financial}."
+- id: mx-025
+  split: heldout
+  hard_negative: false
+  text: "Құжат {idc:id_card}, date of birth {dob:dob}, иесі {p:person}."
+- id: mx-026
+  split: train
+  hard_negative: false
+  text: "Компания {o:org}, address {a:address}, БСН {b:bin}."
+- id: mx-027
+  split: train
+  hard_negative: false
+  text: "Сәлеметсіз бе, my name is {p:person}, ИИН {i:iin}, нөмірім {ph:phone}."
+- id: mx-028
+  split: train
+  hard_negative: false
+  text: "Заявка {c:contract}: {p:person} просит {f:financial} тенге."
+- id: mx-029
+  split: train
+  hard_negative: false
+  text: "Project name {j:project}, жауапты {p:person}, start date {d:date}."
+- id: mx-030
+  split: heldout
+  hard_negative: false
+  text: "Чек: {f:financial} paid by карта {cd:card}."
+- id: mx-031
+  split: train
+  hard_negative: false
+  text: "HR file: {p:person}, ИИН {i:iin}, лауазымы {jb:job}, hired {d:date}."
+- id: mx-032
+  split: train
+  hard_negative: false
+  text: "Платёжка: beneficiary {o:org}, сумма {f:financial}, счёт {ac:account}."
+- id: mx-033
+  split: train
+  hard_negative: false
+  text: "Договор {c:contract} between {o:org} және {p:person}."
+- id: mx-034
+  split: train
+  hard_negative: false
+  text: "Үй мекенжайы {a:address}, resident {p:person}, тел {ph:phone}."
+- id: mx-035
+  split: heldout
+  hard_negative: false
+  text: "{p:person} аударды {m:financial_bare} тг, IBAN {ib:iban}, done."
+- id: mx-036
+  split: train
+  hard_negative: false
+  text: "Hi {p:person}! Сіздің ИИН {i:iin} расталды, карта {cd:card} linked."
+- id: mx-037
+  split: train
+  hard_negative: false
+  text: "Паспорт {pp:passport}, holder {p:person}, туған күні {dob:dob}."
+- id: mx-038
+  split: train
+  hard_negative: false
+  text: "Address: {a:address}. Контакт: {p:person}, {ph:phone}, ok."
+- id: mx-039
+  split: train
+  hard_negative: false
+  text: "Жалақы {m:financial_bare} тг, employee {p:person}, лауазымы {jb:job}."
+- id: mx-040
+  split: heldout
+  hard_negative: false
+  text: "Проект {j:project} бойынша agreement with {o:org} signed, сумма {f:financial}."
+- id: mx-041
+  split: train
+  hard_negative: false
+  text: "Ұйым {o:org} шотына {f:financial} перевела, account {ac:account}."
+- id: mx-042
+  split: train
+  hard_negative: false
+  text: "Applicant {p:person}, ИИН {i:iin}, мекенжайы {a:address}."
+- id: mx-043
+  split: train
+  hard_negative: false
+  text: "Приказ {c:contract}: employee {p:person} переведён в другой отдел."
+- id: mx-044
+  split: train
+  hard_negative: false
+  text: "Я, {p:person}, {d:date} submit the papers в {o:org}."
+- id: mx-045
+  split: heldout
+  hard_negative: false
+  text: "Cardholder {p:person}, нөмір {cd:card}, мерзімі {d:date}."
+- id: mx-046
+  split: train
+  hard_negative: false
+  text: "Дата: {d:date}. Client: {p:person}. Сумма: {f:financial}."
+- id: mx-047
+  split: train
+  hard_negative: false
+  text: "Ответственный {p:person}, phone {ph:phone}, ИИН {i:iin}."
+- id: mx-048
+  split: train
+  hard_negative: false
+  text: "Заказ {c:contract} оплатить {f:financial}, recipient {p:person}."
+- id: mx-049
+  split: train
+  hard_negative: false
+  text: "В одном треде {p:person} және {o:org} launched {j:project}."
+- id: mx-050
+  split: heldout
+  hard_negative: false
+  text: "Please confirm ИИН {i:iin} және account number {ac:account} клиента."
+- id: mx-051
+  split: train
+  hard_negative: false
+  text: "Employer: {o:org}. Сотрудник: {p:person}. Должность: {jb:job}."
+- id: mx-052
+  split: train
+  hard_negative: false
+  text: "Service fee {f:financial}, договор {c:contract}, күні {d:date}."
+- id: mx-053
+  split: train
+  hard_negative: false
+  text: "Номер {ph:phone} зарегистрирован на {p:person}, ok."
+- id: mx-054
+  split: train
+  hard_negative: false
+  text: "Reach out {p:person}: {ph:phone}, {e:email}, рақмет."
+- id: mx-055
+  split: heldout
+  hard_negative: false
+  text: "Компания {o:org}, located at {a:address}."
+- id: mx-056
+  split: train
+  hard_negative: false
+  text: "Личность {p:person} verified by паспорт {pp:passport}."
+- id: mx-057
+  split: train
+  hard_negative: false
+  text: "Удостоверение {idc:id_card}, {p:person}, ИИН {i:iin}."
+- id: mx-058
+  split: train
+  hard_negative: false
+  text: "Finance report: {o:org}, {m:financial_bare} тг, {d:date}."
+- id: mx-059
+  split: train
+  hard_negative: false
+  text: "Кодовое название проекта {j:project}, owner {p:person}."
+- id: mx-060
+  split: heldout
+  hard_negative: false
+  text: "Документы: ИИН {i:iin}, IBAN {ib:iban}, card {cd:card}, иесі {p:person}."
+- id: mx-n01
+  split: train
+  hard_negative: true
+  text: "Order number {q:quantity} жасалды, {y:year} жылы."
+- id: mx-n02
+  split: train
+  hard_negative: true
+  text: "Sales in {ci:city} grew {pc:percent}, жақсы."
+- id: mx-n03
+  split: train
+  hard_negative: true
+  text: "Версия {v:version} released, {q:quantity} fixes."
+- id: mx-n04
+  split: train
+  hard_negative: true
+  text: "Заказ {bi:bad_iin} accepted, доставка {q:quantity} күнде."
+- id: mx-n05
+  split: heldout
+  hard_negative: true
+  text: "Looking for {jb:job} role, опыт {y:year} жыл."
+- id: mx-n06
+  split: train
+  hard_negative: true
+  text: "{ci:city} мен {ci2:city} арасында {q:quantity} flights."
+- id: mx-n07
+  split: train
+  hard_negative: true
+  text: "Купили {q:quantity} штук, prices fell {pc:percent}."
+- id: mx-n08
+  split: train
+  hard_negative: true
+  text: "Ол {y:year} жылы {ci:city} қаласына moved."
+- id: mx-n09
+  split: train
+  hard_negative: true
+  text: "Обновление {v:version} fixed {q:quantity} ошибок."
+- id: mx-n10
+  split: heldout
+  hard_negative: true
+  text: "Код {bi:bad_iin} did not pass проверку."
+- id: mx-n11
+  split: train
+  hard_negative: true
+  text: "Office has {q:quantity} орын, ауданы {pc:percent}."
+- id: mx-n12
+  split: train
+  hard_negative: true
+  text: "{y:year} annual review: өсім {pc:percent}."
+- id: mx-n13
+  split: train
+  hard_negative: true
+  text: "Жаңа {jb:job} position іздеп жүрмін since {y:year}."
+- id: mx-n14
+  split: train
+  hard_negative: true
+  text: "Warehouse {ci:city} қаласында, {q:quantity} коробок."
+- id: mx-n15
+  split: heldout
+  hard_negative: true
+  text: "Программа {v:version} came out in {y:year}."
+- id: mx-n16
+  split: train
+  hard_negative: true
+  text: "Нужно {q:quantity} литров water for {ci:city} филиалы."
+- id: mx-n17
+  split: train
+  hard_negative: true
+  text: "Класс {q:quantity} pupils, {y:year} оқу жылы."
+- id: mx-n18
+  split: train
+  hard_negative: true
+  text: "Summary: {ci:city}, {y:year}, {pc:percent}, жақсы."
+- id: mx-n19
+  split: train
+  hard_negative: true
+  text: "Load {pc:percent}, диск {q:quantity} ГБ."
+- id: mx-n20
+  split: heldout
+  hard_negative: true
+  text: "Регистрационный код {bi:bad_iin} entered wrongly."
+- id: mx-n21
+  split: train
+  hard_negative: true
+  text: "{q:quantity} часов work per week, роль {jb:job}."
+- id: mx-n22
+  split: train
+  hard_negative: true
+  text: "В {ci:city} school opened in {y:year}."
+- id: mx-n23
+  split: train
+  hard_negative: true
+  text: "Сервер runs версия {v:version} software."
+- id: mx-n24
+  split: train
+  hard_negative: true
+  text: "Percentage {pc:percent}, санаты {jb:job}."
+- id: mx-n25
+  split: heldout
+  hard_negative: true
+  text: "Extra {q:quantity} items, {y:year} model."
+- id: mx-n26
+  split: train
+  hard_negative: true
+  text: "Запись {bi:bad_iin} failed the check."
+- id: mx-n27
+  split: train
+  hard_negative: true
+  text: "Book about {ci:city} тарихы {y:year} жылы."
+- id: mx-n28
+  split: train
+  hard_negative: true
+  text: "Sale {pc:percent} off, {q:quantity} customers, рахмет."
+- id: mx-n29
+  split: train
+  hard_negative: true
+  text: "Шаблон {v:version} file, {q:quantity} pages."
+- id: mx-n30
+  split: heldout
+  hard_negative: true
+  text: "Kazakhstan, {ci:city}, {y:year}, {pc:percent} — just numbers."

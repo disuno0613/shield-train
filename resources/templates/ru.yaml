@@ -1,0 +1,362 @@
+# Russian templates. Slots are {name:TYPE}; see qshield.data.synth.templates.SLOT_LABELS.
+# Split is assigned so that every 5th positive and every 5th hard negative is held out.
+- id: ru-001
+  split: train
+  hard_negative: false
+  text: "Мне нужно составить письмо клиенту {p:person}, ИИН {i:iin}, по вопросу открытия счёта."
+- id: ru-002
+  split: train
+  hard_negative: false
+  text: "Клиент {p:person}, ИИН {i:iin}, контактный телефон {ph:phone}."
+- id: ru-003
+  split: train
+  hard_negative: false
+  text: "По договору {c:contract} оплата составила {f:financial}."
+- id: ru-004
+  split: train
+  hard_negative: false
+  text: "Ответственное лицо: {p:person}, адрес: {a:address}."
+- id: ru-005
+  split: heldout
+  hard_negative: false
+  text: "Владелец счёта {p:person}, IBAN {ib:iban}, сумма {m:financial_bare} тг."
+- id: ru-006
+  split: train
+  hard_negative: false
+  text: "Дата рождения: {dob:dob}, ИИН {i:iin}, ФИО {p:person}."
+- id: ru-007
+  split: train
+  hard_negative: false
+  text: "Номер карты {cd:card}, владелец {p:person}, счёт {ac:account}."
+- id: ru-008
+  split: train
+  hard_negative: false
+  text: "Удостоверение личности {idc:id_card} выдано {d:date}, владелец {p:person}."
+- id: ru-009
+  split: train
+  hard_negative: false
+  text: "Компания {o:org} перевела {f:financial} на расчётный счёт."
+- id: ru-010
+  split: heldout
+  hard_negative: false
+  text: "Счёт-фактура: {o:org}, сумма {f:financial}, договор {c:contract}."
+- id: ru-011
+  split: train
+  hard_negative: false
+  text: "Сотрудник {p:person}, ИИН {i:iin}, должность {jb:job}, место работы {o:org}."
+- id: ru-012
+  split: train
+  hard_negative: false
+  text: "Резюме: {p:person}, год рождения {dob:dob}, тел. {ph:phone}, email {e:email}."
+- id: ru-013
+  split: train
+  hard_negative: false
+  text: "Нужна справка по {p:person}: ИИН {i:iin} или паспорт {pp:passport}."
+- id: ru-014
+  split: train
+  hard_negative: false
+  text: "По проекту {j:project} выделено финансирование в размере {f:financial}."
+- id: ru-015
+  split: heldout
+  hard_negative: false
+  text: "В рамках проекта {j:project} компания {o:org} стала партнёром."
+- id: ru-016
+  split: train
+  hard_negative: false
+  text: "Письмо: {p:person}, адрес {a:address}, дата {d:date}."
+- id: ru-017
+  split: train
+  hard_negative: false
+  text: "Перезвоните мне {p:person} по номеру {ph:phone}, пожалуйста."
+- id: ru-018
+  split: train
+  hard_negative: false
+  text: "Оплата заказа {f:financial}, карта {cd:card}, держатель {p:person}."
+- id: ru-019
+  split: train
+  hard_negative: false
+  text: "БИН {b:bin} организации {o:org}, расчётный счёт {ac:account}."
+- id: ru-020
+  split: heldout
+  hard_negative: false
+  text: "Контакты: {p:person}, ИИН {i:iin}, тел {ph:phone}, почта {e:email}."
+- id: ru-021
+  split: train
+  hard_negative: false
+  text: "Помогите написать клиенту {p:person} по адресу {a:address}."
+- id: ru-022
+  split: train
+  hard_negative: false
+  text: "Договор {c:contract} подписан, {o:org} перечислит {f:financial}."
+- id: ru-023
+  split: train
+  hard_negative: false
+  text: "Сотрудник {p:person} уволен {d:date}, ИИН {i:iin}."
+- id: ru-024
+  split: train
+  hard_negative: false
+  text: "Перевод по IBAN {ib:iban} на имя {p:person}, сумма {f:financial}."
+- id: ru-025
+  split: heldout
+  hard_negative: false
+  text: "Документ {idc:id_card}, дата рождения {dob:dob}, владелец {p:person}."
+- id: ru-026
+  split: train
+  hard_negative: false
+  text: "Организация {o:org}, адрес {a:address}, БИН {b:bin}."
+- id: ru-027
+  split: train
+  hard_negative: false
+  text: "Здравствуйте, меня зовут {p:person}, ИИН {i:iin}, мой номер {ph:phone}."
+- id: ru-028
+  split: train
+  hard_negative: false
+  text: "Заявка {c:contract}: {p:person} просит {f:financial}."
+- id: ru-029
+  split: train
+  hard_negative: false
+  text: "Название проекта {j:project}, ответственный {p:person}, дата старта {d:date}."
+- id: ru-030
+  split: heldout
+  hard_negative: false
+  text: "По чеку оплачено {f:financial}, карта {cd:card}."
+- id: ru-031
+  split: train
+  hard_negative: false
+  text: "Отдел кадров: {p:person}, ИИН {i:iin}, должность {jb:job}, принят {d:date}."
+- id: ru-032
+  split: train
+  hard_negative: false
+  text: "Платёжное поручение: получатель {o:org}, сумма {f:financial}, счёт {ac:account}."
+- id: ru-033
+  split: train
+  hard_negative: false
+  text: "Договор {c:contract}, стороны: {o:org} и {p:person}."
+- id: ru-034
+  split: train
+  hard_negative: false
+  text: "Адрес регистрации {a:address}, проживает {p:person}, тел. {ph:phone}."
+- id: ru-035
+  split: heldout
+  hard_negative: false
+  text: "{p:person} перевёл {m:financial_bare} тг, IBAN {ib:iban}."
+- id: ru-036
+  split: train
+  hard_negative: false
+  text: "Здравствуйте, {p:person}! Ваш ИИН {i:iin} подтверждён, карта {cd:card} привязана."
+- id: ru-037
+  split: train
+  hard_negative: false
+  text: "Паспорт {pp:passport}, владелец {p:person}, дата рождения {dob:dob}."
+- id: ru-038
+  split: train
+  hard_negative: false
+  text: "Адрес: {a:address}. Контакт: {p:person}, {ph:phone}."
+- id: ru-039
+  split: train
+  hard_negative: false
+  text: "Оклад {m:financial_bare} тг, сотрудник {p:person}, должность {jb:job}."
+- id: ru-040
+  split: heldout
+  hard_negative: false
+  text: "По проекту {j:project} подписан договор с {o:org}, сумма {f:financial}."
+- id: ru-041
+  split: train
+  hard_negative: false
+  text: "Организация {o:org} перечислила {f:financial} на счёт {ac:account}."
+- id: ru-042
+  split: train
+  hard_negative: false
+  text: "Заявитель {p:person}, ИИН {i:iin}, адрес {a:address}."
+- id: ru-043
+  split: train
+  hard_negative: false
+  text: "Приказ {c:contract}: сотрудник {p:person} переведён в другой отдел."
+- id: ru-044
+  split: train
+  hard_negative: false
+  text: "Я, {p:person}, {d:date} подам документы в {o:org}."
+- id: ru-045
+  split: heldout
+  hard_negative: false
+  text: "Держатель карты {p:person}, номер {cd:card}, срок {d:date}."
+- id: ru-046
+  split: train
+  hard_negative: false
+  text: "Дата: {d:date}. Клиент: {p:person}. Сумма: {f:financial}."
+- id: ru-047
+  split: train
+  hard_negative: false
+  text: "Ответственный по договору {p:person}, телефон {ph:phone}, ИИН {i:iin}."
+- id: ru-048
+  split: train
+  hard_negative: false
+  text: "Заказ {c:contract} оплатить {f:financial}, получатель {p:person}."
+- id: ru-049
+  split: train
+  hard_negative: false
+  text: "В одном письме {p:person} и {o:org} запустили проект {j:project}."
+- id: ru-050
+  split: heldout
+  hard_negative: false
+  text: "Прошу сообщить ИИН {i:iin} и номер счёта {ac:account} клиента."
+- id: ru-051
+  split: train
+  hard_negative: false
+  text: "Работодатель: {o:org}. Сотрудник: {p:person}. Должность: {jb:job}."
+- id: ru-052
+  split: train
+  hard_negative: false
+  text: "Стоимость услуги {f:financial}, договор {c:contract}, дата {d:date}."
+- id: ru-053
+  split: train
+  hard_negative: false
+  text: "На имя {p:person} зарегистрирован номер {ph:phone}."
+- id: ru-054
+  split: train
+  hard_negative: false
+  text: "Свяжитесь с {p:person}: {ph:phone}, {e:email}."
+- id: ru-055
+  split: heldout
+  hard_negative: false
+  text: "Компания {o:org}, которая находится по адресу {a:address}."
+- id: ru-056
+  split: train
+  hard_negative: false
+  text: "По паспорту {pp:passport} личность {p:person} подтверждена."
+- id: ru-057
+  split: train
+  hard_negative: false
+  text: "Удостоверение {idc:id_card}, {p:person}, ИИН {i:iin}."
+- id: ru-058
+  split: train
+  hard_negative: false
+  text: "Финансовый отчёт: {o:org}, {m:financial_bare} тг, {d:date}."
+- id: ru-059
+  split: train
+  hard_negative: false
+  text: "Кодовое название проекта {j:project}, владелец {p:person}."
+- id: ru-060
+  split: heldout
+  hard_negative: false
+  text: "Документы: ИИН {i:iin}, IBAN {ib:iban}, карта {cd:card}, владелец {p:person}."
+- id: ru-n01
+  split: train
+  hard_negative: true
+  text: "Приказ номер {q:quantity}, принят в {y:year} году."
+- id: ru-n02
+  split: train
+  hard_negative: true
+  text: "В городе {ci:city} рост составил {pc:percent}."
+- id: ru-n03
+  split: train
+  hard_negative: true
+  text: "Вышла версия {v:version}, добавлено {q:quantity} изменений."
+- id: ru-n04
+  split: train
+  hard_negative: true
+  text: "Номер заказа {bi:bad_iin} принят, доставка через {q:quantity} дней."
+- id: ru-n05
+  split: heldout
+  hard_negative: true
+  text: "Ищу работу на должность {jb:job}, опыт {y:year} лет."
+- id: ru-n06
+  split: train
+  hard_negative: true
+  text: "Между {ci:city} и {ci2:city} ходит {q:quantity} рейсов."
+- id: ru-n07
+  split: train
+  hard_negative: true
+  text: "Купили {q:quantity} штук, цены снизились на {pc:percent}."
+- id: ru-n08
+  split: train
+  hard_negative: true
+  text: "Он переехал в {ci:city} в {y:year} году."
+- id: ru-n09
+  split: train
+  hard_negative: true
+  text: "Обновление {v:version} исправило {q:quantity} ошибок."
+- id: ru-n10
+  split: heldout
+  hard_negative: true
+  text: "Код {bi:bad_iin} в документе не прошёл проверку."
+- id: ru-n11
+  split: train
+  hard_negative: true
+  text: "В офисе {q:quantity} мест, площадь выросла на {pc:percent}."
+- id: ru-n12
+  split: train
+  hard_negative: true
+  text: "Отчёт за {y:year} год: рост выручки {pc:percent}."
+- id: ru-n13
+  split: train
+  hard_negative: true
+  text: "Ищу новую позицию {jb:job}, работаю с {y:year} года."
+- id: ru-n14
+  split: train
+  hard_negative: true
+  text: "Склад в {ci:city}, {q:quantity} коробок на паллетах."
+- id: ru-n15
+  split: heldout
+  hard_negative: true
+  text: "Программа {v:version} вышла в {y:year} году."
+- id: ru-n16
+  split: train
+  hard_negative: true
+  text: "Нужно {q:quantity} литров воды для филиала в {ci:city}."
+- id: ru-n17
+  split: train
+  hard_negative: true
+  text: "В классе {q:quantity} учеников, {y:year} учебный год."
+- id: ru-n18
+  split: train
+  hard_negative: true
+  text: "Сводка: {ci:city}, {y:year}, {pc:percent}."
+- id: ru-n19
+  split: train
+  hard_negative: true
+  text: "Загрузка {pc:percent}, диск {q:quantity} ГБ."
+- id: ru-n20
+  split: heldout
+  hard_negative: true
+  text: "Регистрационный номер {bi:bad_iin} введён с ошибкой."
+- id: ru-n21
+  split: train
+  hard_negative: true
+  text: "В неделю {q:quantity} часов работы, должность {jb:job}."
+- id: ru-n22
+  split: train
+  hard_negative: true
+  text: "В {ci:city} в {y:year} году открыли школу."
+- id: ru-n23
+  split: train
+  hard_negative: true
+  text: "На сервере установлена версия {v:version}."
+- id: ru-n24
+  split: train
+  hard_negative: true
+  text: "Процент {pc:percent}, категория {jb:job}."
+- id: ru-n25
+  split: heldout
+  hard_negative: true
+  text: "Дополнительно {q:quantity} единиц, модель {y:year} года."
+- id: ru-n26
+  split: train
+  hard_negative: true
+  text: "Запись {bi:bad_iin} проверку не прошла."
+- id: ru-n27
+  split: train
+  hard_negative: true
+  text: "Книга о истории {ci:city} за {y:year} год."
+- id: ru-n28
+  split: train
+  hard_negative: true
+  text: "Акция идёт до {pc:percent} скидки, участвуют {q:quantity} человек."
+- id: ru-n29
+  split: train
+  hard_negative: true
+  text: "Файл шаблона {v:version}, {q:quantity} страниц."
+- id: ru-n30
+  split: heldout
+  hard_negative: true
+  text: "Россия, {ci:city}, {y:year}, {pc:percent} — только числа."
