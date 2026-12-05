@@ -8,7 +8,7 @@ from pathlib import Path
 
 from qshield.data.schema import Example, Span
 from qshield.labels import SOURCE_ANNOTATED
-from qshield.text.tokenize import SpanAlignmentError, make_example
+from qshield.text.tokenize import SpanAlignmentError, make_example, pretokenize
 
 # No space before these tokens, and none after the openers.
 _CLOSERS = frozenset({",", ".", ";", ":", "!", "?", ")", "]", "”", "»"})
@@ -65,21 +65,23 @@ def tagged_tokens_to_example(
     ``mapping`` takes a source label (the part after the BIO prefix) to a model
     label; a missing key or ``None`` makes the token O. A B- tag starts a new
     span and an I- tag continues the open span when the source label matches.
-    Returns ``None`` when the resulting spans cannot be aligned to the
-    re-tokenised text (for example a whitespace-only span).
+    Returns ``None`` when the spans cannot be aligned to the re-tokenised text
+    (for example a whitespace-only span), or when the token sequence of any
+    entity does not survive the round trip into the Example.
     """
     if len(tokens) != len(tags):
         raise ValueError(f"{len(tokens)} tokens but {len(tags)} tags")
     text, offsets = detokenize(tokens)
 
-    spans: list[Span] = []
+    # Each entity is (model label, indices of the source tokens it covers).
+    entities: list[tuple[str, list[int]]] = []
     cur_raw: str | None = None
     cur_target: str | None = None
-    cur_first = cur_last = 0
+    cur_idx: list[int] = []
 
     def flush() -> None:
         if cur_raw is not None and cur_target is not None:
-            spans.append(Span(offsets[cur_first][0], offsets[cur_last][1], cur_target))
+            entities.append((cur_target, cur_idx))
 
     for i, tag in enumerate(tags):
         if tag == "O":
@@ -93,14 +95,15 @@ def tagged_tokens_to_example(
             cur_raw = None
             continue
         if prefix == "I" and cur_raw == raw:
-            cur_last = i
+            cur_idx.append(i)
         else:
             flush()
-            cur_raw, cur_target, cur_first, cur_last = raw, target, i, i
+            cur_raw, cur_target, cur_idx = raw, target, [i]
     flush()
 
+    spans = [Span(offsets[idx[0]][0], offsets[idx[-1]][1], label) for label, idx in entities]
     try:
-        return make_example(
+        ex = make_example(
             text,
             spans,
             id=id,
@@ -113,6 +116,34 @@ def tagged_tokens_to_example(
         )
     except SpanAlignmentError:
         return None
+
+    # Round-trip check: the entities' token sequences (source side, re-tokenised
+    # so that tokens the pre-tokeniser splits compare equal) must match the
+    # token sequences of the Example's spans, label by label.
+    source_side = [
+        (label, _token_texts(" ".join(tokens[i] for i in idx if tokens[i].strip())))
+        for label, idx in entities
+    ]
+    example_side = [
+        (
+            sp.label,
+            _token_texts(
+                " ".join(
+                    t
+                    for t, (s, e) in zip(ex.tokens, ex.token_offsets)
+                    if sp.start <= s and e <= sp.end
+                )
+            ),
+        )
+        for sp in ex.spans
+    ]
+    if source_side != example_side:
+        return None
+    return ex
+
+
+def _token_texts(text: str) -> str:
+    return " ".join(t.text for t in pretokenize(text))
 
 
 def read_column_sentences(path: Path, sep: str | None) -> Iterator[tuple[list[str], list[str]]]:

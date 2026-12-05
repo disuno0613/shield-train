@@ -139,3 +139,19 @@ def test_make_example_sorts_spans():
     )
     assert ex.spans == [Span(0, 14, "PERSON"), Span(24, 30, "ADDRESS")]
     assert ex.tags[0] == "B-PERSON" and ex.tags[-1] == "B-ADDRESS"
+
+
+def test_make_example_stores_canonical_spans():
+    ex = make_example(
+        "  Ali works",
+        [Span(0, 5, "PERSON")],
+        id="e3",
+        lang="en",
+        script="latn",
+        source="synthetic",
+        is_synthetic=True,
+        is_augmented=False,
+        annotated_labels=frozenset({"PERSON"}),
+    )
+    assert ex.spans == [Span(2, 5, "PERSON")]
+    assert ex.tags == ["B-PERSON", "O"]

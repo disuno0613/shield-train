@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from qshield.data.schema import Span
 from qshield.data.sources.collection3 import load_collection3
 from qshield.data.sources.common import LoadStats, detokenize, tagged_tokens_to_example
 from qshield.data.sources.conll2003 import load_conll2003
@@ -136,6 +137,60 @@ def test_tagged_tokens_whitespace_span_returns_none():
         tagged_tokens_to_example(
             [" "],
             ["B-PER"],
+            {"PER": "PERSON"},
+            source="conll2003",
+            lang="en",
+            script="latn",
+            id="x",
+        )
+        is None
+    )
+
+
+def test_leading_whitespace_token_gives_canonical_span():
+    ex = tagged_tokens_to_example(
+        [" ", "Ali", "works"],
+        ["O", "B-PER", "O"],
+        {"PER": "PERSON"},
+        source="conll2003",
+        lang="en",
+        script="latn",
+        id="x",
+    )
+    assert ex is not None
+    assert ex.spans == [Span(2, 5, "PERSON")]
+    assert ex.text[2:5] == "Ali"
+
+
+def test_trailing_whitespace_token_in_entity_is_trimmed():
+    ex = tagged_tokens_to_example(
+        ["Ali", " "],
+        ["B-PER", "I-PER"],
+        {"PER": "PERSON"},
+        source="conll2003",
+        lang="en",
+        script="latn",
+        id="x",
+    )
+    assert ex is not None
+    assert ex.spans == [Span(0, 3, "PERSON")]
+
+
+def test_round_trip_mismatch_returns_none(monkeypatch):
+    import qshield.data.sources.common as common
+
+    real_make_example = common.make_example
+
+    def lossy_make_example(text, spans, **meta):
+        ex = real_make_example(text, spans, **meta)
+        ex.spans = []  # simulate a span lost in the round trip
+        return ex
+
+    monkeypatch.setattr(common, "make_example", lossy_make_example)
+    assert (
+        tagged_tokens_to_example(
+            ["Ali", "works"],
+            ["B-PER", "O"],
             {"PER": "PERSON"},
             source="conll2003",
             lang="en",

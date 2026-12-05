@@ -109,11 +109,14 @@ def make_example(text: str, spans: Iterable[Span], **meta: Any) -> Example:
     tokens = pretokenize(text)
     span_list = sorted(spans, key=lambda sp: (sp.start, sp.end, sp.label))
     tags = spans_to_bio(tokens, span_list)
+    # Store the canonical spans (trimmed to token edges) so that spans and tags
+    # always agree, whatever whitespace the caller's offsets included.
+    canonical = bio_to_spans(tokens, tags)
     return Example(
         text=text,
         tokens=[t.text for t in tokens],
         token_offsets=[(t.start, t.end) for t in tokens],
         tags=tags,
-        spans=span_list,
+        spans=canonical,
         **meta,
     )
