@@ -63,8 +63,10 @@ def _keyword_patterns(key: str) -> tuple[re.Pattern, ...]:
     return tuple(patterns)
 
 
-def _has_keyword(context_lower: str, key: str) -> bool:
-    return any(p.search(context_lower) for p in _keyword_patterns(key))
+def has_keyword(context: str, group: str) -> bool:
+    """True if any keyword in ``group`` occurs in ``context`` at word boundaries (case-insensitive)."""
+    context_lower = context.lower()
+    return any(p.search(context_lower) for p in _keyword_patterns(group))
 
 
 def _is_known_prefix(norm: str) -> bool:
@@ -80,7 +82,6 @@ def classify_number(raw: str, context: str = "") -> tuple[NumberType, dict]:
     metadata dict: {"is_bin": bool} for IIN, {"scheme": str} for CARD, otherwise {}.
     """
     norm = normalize_number(raw)
-    ctx = context.lower()
 
     if is_valid_iban(norm):
         return "IBAN", {}
@@ -94,7 +95,7 @@ def classify_number(raw: str, context: str = "") -> tuple[NumberType, dict]:
     if is_valid_iin(norm):
         return "IIN", {"is_bin": False}
 
-    has_phone_kw = _has_keyword(ctx, "phone")
+    has_phone_kw = has_keyword(context, "phone")
     if _BARE_TRUNK.fullmatch(norm):
         if has_phone_kw or _is_known_prefix(norm):
             return "PHONE", {}
@@ -102,10 +103,10 @@ def classify_number(raw: str, context: str = "") -> tuple[NumberType, dict]:
         if raw.lstrip().startswith("+") or has_phone_kw:
             return "PHONE", {}
 
-    if _has_keyword(ctx, "doc") and _DOC_NUMBER.fullmatch(norm):
+    if has_keyword(context, "doc") and _DOC_NUMBER.fullmatch(norm):
         return "DOC_NUMBER", {}
 
-    if _has_keyword(ctx, "account") and _BANK_ACCOUNT.fullmatch(norm):
+    if has_keyword(context, "account") and _BANK_ACCOUNT.fullmatch(norm):
         return "BANK_ACCOUNT", {}
 
     return "NUM_ID", {}

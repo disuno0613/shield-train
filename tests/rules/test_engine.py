@@ -1,0 +1,37 @@
+from qshield.data.schema import Span
+from qshield.rules.engine import apply_rules
+
+TEXT = ("мен aidar nurlanov, айлык 250000 тг. наберите 87 781 278 397 или a.b@corp.kz. "
+        "мой иин 99 06 21 412 497, туған күнім 01.02.1985, адрес: Altyn Orda 6/45k3, 30")
+
+
+def test_union_finds_phone_and_iin_without_model():
+    ents = apply_rules(TEXT, model_spans=[])
+    types = {e.text: e.type for e in ents}
+    assert types["87 781 278 397"] == "PHONE" and types["99 06 21 412 497"] == "IIN"
+    assert types["a.b@corp.kz"] == "EMAIL"
+    assert "01.02.1985" not in types and "6/45k3, 30" not in types   # dates/addresses never become numbers
+
+
+def test_model_spans_win_and_are_retyped():
+    s = TEXT.index("99 06"); d = TEXT.index("01.02"); a = TEXT.index("Altyn")
+    ents = apply_rules(TEXT, [Span(s, s+16, "NUM_ID"), Span(d, d+10, "DATE"), Span(a, len(TEXT), "ADDRESS")])
+    by = {e.type: e for e in ents}
+    assert by["IIN"].source == "model" and by["DATE"].meta["dob_context"] is True
+    assert by["ADDRESS"].text == "Altyn Orda 6/45k3, 30"
+    assert not any(e.type == "PHONE" and e.start >= a for e in ents)
+
+
+def test_glued_punctuation():
+    ents = apply_rules("ИИН:990621412497, тел.87011234567", [])
+    assert [(e.type, e.text) for e in ents] == [("IIN", "990621412497"), ("PHONE", "87011234567")]
+
+
+def test_union_off_and_empty():
+    assert apply_rules("наберите 87011234567", [], candidate_union=False) == []
+    assert apply_rules("", []) == [] and apply_rules("x " * 2000, []) == []
+
+
+def test_dob_context_false_without_keyword():
+    ents = apply_rules("дата 01.02.1985 здесь", [Span(6, 16, "DATE")])
+    assert ents[0].type == "DATE" and ents[0].meta["dob_context"] is False

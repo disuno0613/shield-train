@@ -1,0 +1,102 @@
+"""Rule engine: merges model spans with regex rules (email, number candidates) into entities."""
+
+from __future__ import annotations
+
+import bisect
+import re
+from dataclasses import dataclass, field
+from typing import Literal
+
+from qshield.data.schema import Span
+from qshield.rules.patterns import EMAIL_RE, classify_number, has_keyword
+from qshield.text.tokenize import pretokenize
+
+_CONTEXT_TOKENS = 5
+_CANDIDATE_RE = re.compile(r"(?:\+|KZ\d{2}|N)?\s?\d[\d\s\-\.\(\)]{6,30}[\dA-Z]", re.IGNORECASE)
+_TRAILING_SEP = re.compile(r"[\s\-.()]+\Z")
+_UNION_TYPES = frozenset({"IBAN", "CARD", "IIN", "PHONE", "DOC_NUMBER", "BANK_ACCOUNT"})
+
+
+@dataclass
+class Entity:
+    start: int
+    end: int
+    type: str
+    text: str
+    source: Literal["model", "rule"]
+    meta: dict = field(default_factory=dict)
+
+
+class _Document:
+    """Text with its tokens pre-computed, so context windows can be looked up by character offset."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.tokens = pretokenize(text)
+        self._starts = [t.start for t in self.tokens]
+        self._ends = [t.end for t in self.tokens]
+
+    def context(self, start: int, end: int) -> str:
+        """Original text from the 5th token before [start, end) to the 5th token after it."""
+        first = bisect.bisect_right(self._ends, start)  # first token ending after start
+        after = bisect.bisect_left(self._starts, end)  # first token starting at or after end
+        lo = max(0, first - _CONTEXT_TOKENS)
+        hi = min(len(self.tokens), after + _CONTEXT_TOKENS)
+        if hi <= lo:
+            return ""
+        return self.text[self.tokens[lo].start : self.tokens[hi - 1].end]
+
+
+def _overlaps(start: int, end: int, taken: list[tuple[int, int]]) -> bool:
+    return any(start < t_end and t_start < end for t_start, t_end in taken)
+
+
+def _trim_candidate(text: str, start: int, end: int) -> tuple[int, int]:
+    """Drop leading whitespace and trailing separators from a candidate span."""
+    segment = text[start:end]
+    stripped = segment.lstrip()
+    new_start = start + len(segment) - len(stripped)
+    body = _TRAILING_SEP.sub("", stripped)
+    return new_start, new_start + len(body)
+
+
+def _model_entity(doc: _Document, span: Span) -> Entity:
+    raw = doc.text[span.start : span.end]
+    if span.label == "NUM_ID":
+        typ, meta = classify_number(raw, doc.context(span.start, span.end))
+        return Entity(span.start, span.end, typ, raw, "model", meta)
+    meta: dict = {}
+    if span.label == "DATE":
+        meta["dob_context"] = has_keyword(doc.context(span.start, span.end), "dob")
+    return Entity(span.start, span.end, span.label, raw, "model", meta)
+
+
+def apply_rules(text: str, model_spans: list[Span], candidate_union: bool = True) -> list[Entity]:
+    """Combine model spans with rule matches. Model spans win over any overlapping rule match.
+
+    NUM_ID model spans are retyped by ``classify_number``. Emails and, when ``candidate_union`` is
+    true, number candidates whose class is IBAN, CARD, IIN, PHONE, DOC_NUMBER or BANK_ACCOUNT are
+    added as rule entities. The result is sorted by start with no overlaps.
+    """
+    doc = _Document(text)
+    entities = [_model_entity(doc, sp) for sp in model_spans]
+    taken = [(e.start, e.end) for e in entities]
+
+    for m in EMAIL_RE.finditer(text):
+        if not _overlaps(m.start(), m.end(), taken):
+            entities.append(Entity(m.start(), m.end(), "EMAIL", m.group(0), "rule"))
+            taken.append((m.start(), m.end()))
+
+    if candidate_union:
+        for m in _CANDIDATE_RE.finditer(text):
+            start, end = _trim_candidate(text, m.start(), m.end())
+            if start >= end or _overlaps(start, end, taken):
+                continue
+            raw = text[start:end]
+            typ, meta = classify_number(raw, doc.context(start, end))
+            if typ in _UNION_TYPES:
+                entities.append(Entity(start, end, typ, raw, "rule", meta))
+                taken.append((start, end))
+
+    entities.sort(key=lambda e: (e.start, e.end))
+    return entities
