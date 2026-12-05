@@ -245,8 +245,9 @@ def _check_bucket(bucket: str, st: dict[str, Any], cfg: MixConfig) -> None:
             st["actual"],
         )
     real_sources = st["per_source"]
-    if st["actual"] and len(real_sources) > 1:
-        shares = {s: c / st["actual"] for s, c in real_sources.items()}
+    # The cap applies to real rows only, so shares are taken over the real count, not the bucket total.
+    if st["real"] and len(real_sources) > 1:
+        shares = {s: c / st["real"] for s, c in real_sources.items()}
         if any(sh > cfg.source_cap + 1e-9 for sh in shares.values()):
             logger.warning(
                 "mix bucket %s source cap %.2f breached; actual shares %s",

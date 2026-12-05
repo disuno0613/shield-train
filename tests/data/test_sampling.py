@@ -253,3 +253,17 @@ def test_upsample_cap_counts_duplicates_across_labels():
     assert org_pool <= 20
     assert person_pool == 20
     assert org_pool == 20
+
+
+def test_cap_breach_warns_in_bucket_with_synthetic_rows(caplog):
+    cfg = MixConfig(total=1000, lang_mix={"en": 1.0}, synthetic_cap=0.4, min_label_mentions=0, source_cap=0.6)
+    real = [mk("en", "latn", "fewnerd", ("PERSON",), synthetic=False) for _ in range(10)]
+    real += [mk("en", "latn", "conll2003", ("PERSON",), synthetic=False) for _ in range(590)]
+    synthetic = [mk("en", "latn", "synthetic", ("PERSON",)) for _ in range(400)]
+    with caplog.at_level(logging.WARNING, logger="qshield.data.sampling"):
+        mix = build_mix(real, synthetic, cfg, set())
+    assert len(mix) == 1000
+    st = build_mix.stats["en"]
+    assert st["real"] == 600 and st["synthetic"] == 400
+    # real conll share is 590/600 = 98%, while its share of the whole bucket would be only 59%
+    assert any("breached" in r.getMessage() for r in caplog.records)
