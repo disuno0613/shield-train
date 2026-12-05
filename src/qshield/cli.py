@@ -41,7 +41,7 @@ from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
 from qshield import tracking
 from qshield.data.schema import read_jsonl, text_hash
-from qshield.data.unlabeled import build_unlabeled
+from qshield.data.unlabeled import build_unlabeled, source_version, write_unlabeled_stats
 from qshield.rules.engine import apply_rules
 
 app = typer.Typer(help="QShield multilingual PII NER data tooling.", no_args_is_help=True)
@@ -119,20 +119,30 @@ def build_unlabeled_cmd(
     raw_root: Path | None = typer.Option(None, "--raw-root", help="Override raw_root from CONFIG."),
     out_root: Path | None = typer.Option(None, "--out-root", help="Override out_root from CONFIG."),
     version: str | None = typer.Option(None, "--version", help="Override version from CONFIG."),
+    dataset_dir: Path | None = typer.Option(
+        None,
+        "--dataset-dir",
+        help="Built dataset to read dev and test texts from. Writes <out_root>/<version>/ with a stats.json manifest.",
+    ),
 ) -> None:
     """Write the unlabeled corpus next to a built dataset, excluding every dev and test text."""
     cfg = load_build_config(config, **_build_overrides(raw_root, out_root, version))
-    dataset_dir = cfg.out_root / cfg.version
-    eval_files = [dataset_dir / "dev.jsonl", *sorted(dataset_dir.glob("test_*.jsonl"))]
+    source_dir = dataset_dir if dataset_dir is not None else cfg.out_root / cfg.version
+    eval_files = [source_dir / "dev.jsonl", *sorted(source_dir.glob("test_*.jsonl"))]
     exclude = {text_hash(ex.text) for path in eval_files for ex in read_jsonl(path)}
+    out_dir = cfg.out_root / cfg.version
+    out_dir.mkdir(parents=True, exist_ok=True)
     out = build_unlabeled(
         cfg.unlabeled.langs,
-        dataset_dir / "unlabeled.jsonl",
+        out_dir / "unlabeled.jsonl",
         cfg.unlabeled.chars_per_lang,
         exclude,
         random.Random(cfg.seed),
     )
     typer.echo(f"wrote {out}")
+    if dataset_dir is not None:
+        stats = write_unlabeled_stats(out, cfg.version, source_version(dataset_dir), len(exclude))
+        typer.echo(f"wrote {stats}")
 
 
 @app.command("check-rules")

@@ -7,9 +7,11 @@ download is isolated in ``wikipedia_files`` so tests can inject local files inst
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
@@ -96,3 +98,46 @@ def build_unlabeled(
                     if text_hash(copy) not in exclude_hashes:
                         emit(f, copy, "kk")
     return out_path
+
+
+def source_version(dataset_dir: str | Path) -> str:
+    """The version of a built dataset directory: the ``version`` in its ``stats.json``, else the directory name."""
+    dataset_dir = Path(dataset_dir)
+    stats_path = dataset_dir / "stats.json"
+    if stats_path.is_file():
+        version = json.loads(stats_path.read_text(encoding="utf-8")).get("version")
+        if isinstance(version, str) and version:
+            return version
+    return dataset_dir.name
+
+
+def write_unlabeled_stats(unlabeled_path: str | Path, version: str, source_dataset: str, excluded_texts: int) -> Path:
+    """Write ``stats.json`` beside ``unlabeled_path`` in the manifest format ``qshield.aws.storage`` reads.
+
+    The manifest lists the corpus file with its ``sha256`` and ``size``; ``stats.json`` itself is not listed.
+    Returns the path of the written ``stats.json``.
+    """
+    unlabeled_path = Path(unlabeled_path)
+    content = unlabeled_path.read_bytes()
+    by_lang: Counter[str] = Counter()
+    rows = 0
+    for line in content.decode("utf-8").splitlines():
+        if line.strip():
+            rows += 1
+            by_lang[str(json.loads(line).get("lang", "unknown"))] += 1
+    stats = {
+        "version": version,
+        "source_dataset": source_dataset,
+        "excluded_texts": excluded_texts,
+        "unlabeled": {"rows": rows, "by_lang": dict(sorted(by_lang.items()))},
+        "files": {
+            unlabeled_path.name: {
+                "rows": rows,
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "size": len(content),
+            }
+        },
+    }
+    stats_path = unlabeled_path.parent / "stats.json"
+    stats_path.write_text(json.dumps(stats, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return stats_path

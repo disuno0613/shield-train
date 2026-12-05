@@ -1,3 +1,5 @@
+import hashlib
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -102,3 +104,80 @@ def test_configured_managed_server_does_not_leak_into_cli_tests(tmp_path, monkey
 
     assert r.exit_code == 0, r.output
     assert captured["settings"] is None
+
+
+def _held_out_example(text: str):
+    from qshield.data.schema import Example
+
+    return Example(
+        id=f"dev-{len(text)}",
+        text=text,
+        tokens=text.split(),
+        token_offsets=[(0, len(text))],
+        tags=["O"],
+        spans=[],
+        lang="en",
+        script="latn",
+        source="fixture",
+        is_synthetic=False,
+        is_augmented=False,
+        annotated_labels=frozenset(),
+    )
+
+
+def test_build_unlabeled_dataset_dir_writes_pullable_manifest(tmp_path, monkeypatch):
+    from qshield.aws.storage import _manifest_files
+    from qshield.data.schema import write_jsonl
+
+    # A built dataset elsewhere (as on SageMaker, where it arrives as an input channel).
+    dataset = tmp_path / "input" / "dataset"
+    write_jsonl(dataset / "dev.jsonl", [_held_out_example("held out dev text")])
+    write_jsonl(dataset / "test_kaznerd.jsonl", [_held_out_example("held out test text")])
+    (dataset / "stats.json").write_text('{"version": "v1"}', encoding="utf-8")
+
+    captured = {}
+
+    def fake_unlabeled(langs, out_path, chars_per_lang, exclude, rng):
+        captured["exclude"] = exclude
+        out_path.write_text(
+            '{"text": "a", "lang": "en"}\n{"text": "b", "lang": "kk"}\n', encoding="utf-8"
+        )
+        return out_path
+
+    monkeypatch.setattr(cli, "build_unlabeled", fake_unlabeled)
+    out_root = tmp_path / "output"
+    r = runner.invoke(
+        app,
+        [
+            "build-unlabeled",
+            SMOKE,
+            "--dataset-dir",
+            str(dataset),
+            "--out-root",
+            str(out_root),
+            "--version",
+            "v1-unlabeled",
+        ],
+    )
+    assert r.exit_code == 0, r.output
+
+    # Eval texts come from the dataset dir, not from out_root.
+    from qshield.data.schema import text_hash
+
+    assert captured["exclude"] == {text_hash("held out dev text"), text_hash("held out test text")}
+
+    out_dir = out_root / "v1-unlabeled"
+    assert (out_dir / "unlabeled.jsonl").is_file()
+    stats_path = out_dir / "stats.json"
+    assert stats_path.is_file()
+    stats = json.loads(stats_path.read_text(encoding="utf-8"))
+    assert stats["version"] == "v1-unlabeled"
+    assert stats["source_dataset"] == "v1"
+    assert stats["unlabeled"]["rows"] == 2
+    assert stats["unlabeled"]["by_lang"] == {"en": 1, "kk": 1}
+
+    # The manifest must be accepted by storage: sha256 and size per listed file.
+    files = _manifest_files(stats_path)
+    assert set(files) == {"unlabeled.jsonl"}
+    assert files["unlabeled.jsonl"]["size"] == (out_dir / "unlabeled.jsonl").stat().st_size
+    assert files["unlabeled.jsonl"]["sha256"] == hashlib.sha256((out_dir / "unlabeled.jsonl").read_bytes()).hexdigest()

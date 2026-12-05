@@ -1,0 +1,29 @@
+# Full labelled dataset build on SageMaker. Raw corpora come from S3 (qshield raw push); the LLM reply cache is
+# seeded from S3 and written back continuously, so re-runs reuse paid Bedrock calls.
+name: build-dataset
+kind: processing
+image: cpu
+instance_type: ml.m5.xlarge
+volume_gb: 50
+max_runtime_s: 86400
+inputs:
+  raw: raw
+  cache: cache
+outputs:
+  dataset: dataset
+  cache: cache
+continuous_outputs: [cache]
+dataset_version: v1
+command:
+  - build-dataset
+  - configs/dataset/default.yaml
+  - --version
+  - v1
+  - --raw-root
+  - "{input:raw}"
+  - --out-root
+  - "{output:dataset}"
+  - --llm-cache
+  - "{output:cache}"
+  - --llm-cache-seed
+  - "{input:cache}"

@@ -1,0 +1,19 @@
+# Smoke build on SageMaker: the committed fixtures are in the image, so there are no inputs, no LLM and no cache.
+# Run locally with: qshield launch configs/jobs/build-dataset-smoke.yaml --local
+name: build-dataset-smoke
+kind: processing
+image: cpu
+instance_type: ml.m5.xlarge
+volume_gb: 50
+max_runtime_s: 1800
+outputs:
+  dataset: dataset
+dataset_version: smoke-1
+command:
+  - build-dataset
+  - configs/dataset/smoke.yaml
+  - --version
+  - smoke-1
+  - --out-root
+  - "{output:dataset}"
+  - --no-llm

@@ -1,0 +1,83 @@
+"""The committed SageMaker job definitions under configs/jobs. Nothing here reaches AWS."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from qshield.aws.jobs import JobSpec, JobSpecError, build_request, resolve_command
+from qshield.aws.settings import AwsSettings
+
+JOBS = Path("configs/jobs")
+NOW = datetime(2026, 12, 5, 9, 30, 15)
+IMAGE = "000000000000.dkr.ecr.eu-central-1.amazonaws.com/qshield-cpu:0123456789ab"
+
+
+@pytest.fixture
+def s() -> AwsSettings:
+    return AwsSettings(
+        region="eu-central-1",
+        bucket="qs-test-bucket",
+        role_arn="arn:aws:iam::000000000000:role/qshield-test",
+        ecr_cpu="000000000000.dkr.ecr.eu-central-1.amazonaws.com/qshield-cpu",
+        ecr_gpu="000000000000.dkr.ecr.eu-central-1.amazonaws.com/qshield-gpu",
+    )
+
+
+def test_all_job_configs_load():
+    paths = sorted(JOBS.glob("*.yaml"))
+    assert {p.name for p in paths} == {"build-dataset.yaml", "build-dataset-smoke.yaml", "build-unlabeled.yaml"}
+    for path in paths:
+        JobSpec.load(path)
+
+
+def test_build_dataset_request_resolves(s):
+    spec = JobSpec.load(JOBS / "build-dataset.yaml")
+    request = build_request(spec, s, IMAGE, NOW)
+
+    outputs = {o["OutputName"]: o["S3Output"] for o in request["ProcessingOutputConfig"]["Outputs"]}
+    assert outputs["dataset"]["S3Uri"] == "s3://qs-test-bucket/datasets/qshield-ner/"
+    assert outputs["dataset"]["S3UploadMode"] == "EndOfJob"
+    assert outputs["cache"]["S3UploadMode"] == "Continuous"
+    assert request["AppSpecification"]["ContainerEntrypoint"][:2] == ["qshield", "build-dataset"]
+    assert request["ProcessingResources"]["ClusterConfig"]["InstanceType"] == "ml.m5.xlarge"
+    assert request["ProcessingResources"]["ClusterConfig"]["VolumeSizeInGB"] == 50
+    assert request["StoppingCondition"]["MaxRuntimeInSeconds"] == 86400
+
+
+def test_build_dataset_smoke_has_no_inputs_or_cache(s):
+    spec = JobSpec.load(JOBS / "build-dataset-smoke.yaml")
+    assert spec.inputs == {}
+    assert set(spec.outputs) == {"dataset"}
+    assert spec.dataset_version == "smoke-1"
+    assert "--no-llm" in spec.command
+    assert spec.max_runtime_s == 1800
+    request = build_request(spec, s, IMAGE, NOW)
+    assert "ProcessingInputs" not in request
+
+
+def test_build_unlabeled_reads_dataset_and_writes_unlabeled_version(s):
+    spec = JobSpec.load(JOBS / "build-unlabeled.yaml")
+    assert spec.kind == "processing"
+    assert spec.inputs == {"dataset": "dataset:v1"}
+    assert spec.outputs == {"dataset": "dataset"}
+    assert spec.dataset_version == "v1-unlabeled"
+    assert "--dataset-dir" in spec.command
+    assert resolve_command(spec, s)[-1] == "v1-unlabeled"
+    request = build_request(spec, s, IMAGE, NOW)
+    assert request["ProcessingInputs"][0]["S3Input"]["S3Uri"] == "s3://qs-test-bucket/datasets/qshield-ner/v1/"
+    assert request["ProcessingOutputConfig"]["Outputs"][0]["S3Output"]["S3Uri"] == (
+        "s3://qs-test-bucket/datasets/qshield-ner/"
+    )
+
+
+def test_version_mismatch_rejected(tmp_path):
+    data = yaml.safe_load((JOBS / "build-dataset.yaml").read_text(encoding="utf-8"))
+    data["command"][data["command"].index("--version") + 1] = "v2"
+    bad = tmp_path / "build-dataset-v2.yaml"
+    bad.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(JobSpecError, match="does not match dataset_version v1"):
+        JobSpec.load(bad)
