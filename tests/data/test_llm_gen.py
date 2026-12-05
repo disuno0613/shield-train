@@ -258,6 +258,22 @@ def test_bedrock_retries_transient_codes(code):
     assert len(runtime.calls) == 2 and sleeps == [1.0]
 
 
+def test_bedrock_built_client_caps_botocore_retries(monkeypatch):
+    captured = {}
+
+    def fake_client(service, **kwargs):
+        captured["service"] = service
+        captured["config"] = kwargs["config"]
+        return object()
+
+    monkeypatch.setattr("qshield.data.llm_gen.boto3.client", fake_client)
+    BedrockClient(model_id="m", region="eu-central-1", max_pool_connections=32)
+    config = captured["config"]
+    assert captured["service"] == "bedrock-runtime"
+    assert config.retries == {"mode": "standard", "total_max_attempts": 2}
+    assert config.max_pool_connections == 32
+
+
 @pytest.mark.parametrize("code", sorted(FATAL_ERROR_CODES))
 def test_bedrock_auth_errors_raise_immediately(code):
     runtime, sleeps = FakeRuntime(5, code), []

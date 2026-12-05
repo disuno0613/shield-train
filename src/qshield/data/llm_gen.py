@@ -424,9 +424,15 @@ class BedrockClient:
     ) -> None:
         self.model_id = model_id
         if client is None:
-            # Pool sized to the caller's concurrency. Botocore keeps its own retries: they cover connection
-            # drops and read timeouts, which the loop in ``complete`` does not catch.
-            config = Config(max_pool_connections=max_pool_connections, read_timeout=300, connect_timeout=10)
+            # Pool sized to the caller's concurrency. Botocore keeps one retry for connection drops and read
+            # timeouts, which the loop in ``complete`` does not catch. Its legacy default (5 attempts) would also
+            # retry throttling and 5xx and multiply the app's own retries, so it is capped here.
+            config = Config(
+                max_pool_connections=max_pool_connections,
+                read_timeout=300,
+                connect_timeout=10,
+                retries={"mode": "standard", "total_max_attempts": 2},
+            )
             client = boto3.client("bedrock-runtime", region_name=region, config=config)
         self._client = client
         self._sleep = sleep

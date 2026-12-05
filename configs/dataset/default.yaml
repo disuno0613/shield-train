@@ -28,7 +28,7 @@ llm:
   concurrency: 32
   cache_dir: data/cache/llm
   max_error_rate: 0.02
-  min_calls_for_rate: 50
+  min_calls_for_rate: 500
 mix:
   total: 300000
   lang_mix: {kk-cyrl: 0.30, kk-latn: 0.15, ru: 0.25, en: 0.20, mixed: 0.10}
