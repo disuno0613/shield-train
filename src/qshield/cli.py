@@ -37,6 +37,7 @@ from qshield.aws.storage import (
     pull_raw,
     push_dataset,
     push_raw,
+    verify_dataset,
 )
 from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
@@ -330,7 +331,16 @@ def jobs_status(name: str) -> None:
 
 
 def _optional_settings() -> AwsSettings | None:
-    """AWS settings when configured, else None. Used where AWS is optional (the dataset build logs to MLflow)."""
+    """AWS settings when configured, else None. Used where AWS is optional (the dataset build logs to MLflow).
+
+    Inside a SageMaker job ``QSHIELD_BUCKET`` is set, and the settings come from the environment. The baked-in
+    ``configs/aws.yaml`` has no stack outputs (so no ``mlflow_arn``) and names the ``qshield`` profile.
+    """
+    if os.environ.get("QSHIELD_BUCKET"):
+        try:
+            return AwsSettings.from_env()
+        except SettingsError:
+            return None
     try:
         return AwsSettings.load(require_outputs=False)
     except SettingsError:
@@ -413,6 +423,25 @@ def dataset_pull(
     except _CLI_ERRORS as exc:
         _fail(exc)
     typer.echo(f"pulled {version} to {out}")
+
+
+@dataset_app.command("verify")
+def dataset_verify(
+    version: str,
+    deep: bool = typer.Option(False, "--deep", help="Also download every listed file and check its sha256."),
+) -> None:
+    """Check the dataset VERSION in S3 against its stats.json. Exits 1 and lists the problems if any are found."""
+    try:
+        problems = verify_dataset(AwsSettings.load(), version, deep=deep)
+    except _CLI_ERRORS as exc:
+        _fail(exc)
+    if problems:
+        for problem in problems:
+            typer.echo(f"problem: {problem}", err=True)
+        typer.echo(f"verify failed for {version}: investigate it, do not reuse this version", err=True)
+        raise typer.Exit(1)
+    checked = "sizes and sha256 checked" if deep else "sizes checked, add --deep for sha256"
+    typer.echo(f"verified {version} ({checked})")
 
 
 @dataset_app.command("list")

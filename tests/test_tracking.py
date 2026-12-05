@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 
 import boto3
 import pytest
@@ -23,6 +24,8 @@ pytestmark = pytest.mark.mlflow
 SMOKE = "configs/dataset/smoke.yaml"
 ARN = "arn:aws:sagemaker:eu-central-1:123456789012:mlflow-tracking-server/qshield-mlflow"
 SERVER = "qshield-mlflow"
+# Captured at import, before the autouse fixture in tests/conftest.py replaces cli._optional_settings.
+REAL_OPTIONAL_SETTINGS = cli._optional_settings
 
 
 class FakeLLM:
@@ -54,6 +57,42 @@ def test_tracking_uri_prefers_env_then_arn_then_none(monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "file:/somewhere")
     assert tracking.tracking_uri(settings) == "file:/somewhere"
     assert tracking.tracking_uri(None) == "file:/somewhere"
+
+
+def _job_env(monkeypatch, tmp_path):
+    """Environment of a SageMaker job: the baked-in config only, no aws.local.yaml, the env names the ARN."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "aws.yaml").write_text("region: eu-central-1\nprofile: qshield\n", encoding="utf-8")
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    monkeypatch.setenv("QSHIELD_BUCKET", "qs-bucket")
+    monkeypatch.setenv("QSHIELD_MLFLOW_ARN", ARN)
+    monkeypatch.setenv("AWS_REGION", "eu-central-1")
+
+
+def test_job_env_resolves_mlflow_arn_through_optional_settings(tmp_path, monkeypatch):
+    _job_env(monkeypatch, tmp_path)
+    settings = REAL_OPTIONAL_SETTINGS()
+    assert settings is not None
+    assert settings.profile is None
+    assert tracking.tracking_uri(settings) == ARN
+
+
+def test_build_cli_in_job_env_passes_arn_settings(tmp_path, monkeypatch):
+    smoke = Path(SMOKE).resolve()  # before _job_env changes the working directory
+    _job_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "_optional_settings", REAL_OPTIONAL_SETTINGS)
+    captured = {}
+
+    def fake_build(cfg, llm_client=None, **kwargs):
+        captured.update(kwargs)
+        return tmp_path / "out"
+
+    monkeypatch.setattr(cli, "build_dataset", fake_build)
+    r = CliRunner().invoke(cli.app, ["build-dataset", str(smoke)])
+
+    assert r.exit_code == 0, r.output
+    assert tracking.tracking_uri(captured["settings"]) == ARN
 
 
 def test_start_run_noop_without_uri():

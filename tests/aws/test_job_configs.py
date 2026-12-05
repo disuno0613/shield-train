@@ -10,6 +10,7 @@ import yaml
 
 from qshield.aws.jobs import JobSpec, JobSpecError, build_request, resolve_command
 from qshield.aws.settings import AwsSettings
+from qshield.data.build import load_build_config
 
 JOBS = Path("configs/jobs")
 NOW = datetime(2026, 12, 5, 9, 30, 15)
@@ -29,7 +30,12 @@ def s() -> AwsSettings:
 
 def test_all_job_configs_load():
     paths = sorted(JOBS.glob("*.yaml"))
-    assert {p.name for p in paths} == {"build-dataset.yaml", "build-dataset-smoke.yaml", "build-unlabeled.yaml"}
+    assert {p.name for p in paths} == {
+        "build-dataset.yaml",
+        "build-dataset-smoke.yaml",
+        "build-dataset-llm-smoke.yaml",
+        "build-unlabeled.yaml",
+    }
     for path in paths:
         JobSpec.load(path)
 
@@ -57,6 +63,35 @@ def test_build_dataset_smoke_has_no_inputs_or_cache(s):
     assert spec.max_runtime_s == 1800
     request = build_request(spec, s, IMAGE, NOW)
     assert "ProcessingInputs" not in request
+
+
+def test_build_dataset_llm_smoke_round_trips_the_cache(s):
+    spec = JobSpec.load(JOBS / "build-dataset-llm-smoke.yaml")
+    assert spec.inputs == {"cache": "cache"}
+    assert set(spec.outputs) == {"dataset", "cache"}
+    assert spec.continuous_outputs == ["cache"]
+    assert spec.dataset_version == "smoke-llm-1"
+    assert spec.max_runtime_s == 3600
+    assert spec.instance_type == "ml.m5.xlarge"
+
+    command = resolve_command(spec, s)
+    assert command[command.index("--version") + 1] == "smoke-llm-1"
+    assert command[command.index("--llm-cache") + 1] == "/opt/ml/processing/output/cache"
+    assert command[command.index("--llm-cache-seed") + 1] == "/opt/ml/processing/input/cache"
+
+    request = build_request(spec, s, IMAGE, NOW)
+    outputs = {o["OutputName"]: o["S3Output"] for o in request["ProcessingOutputConfig"]["Outputs"]}
+    assert outputs["cache"]["S3UploadMode"] == "Continuous"
+    assert outputs["dataset"]["S3UploadMode"] == "EndOfJob"
+    assert outputs["dataset"]["S3Uri"] == "s3://qs-test-bucket/datasets/qshield-ner/"
+    assert request["ProcessingInputs"][0]["S3Input"]["S3Uri"] == "s3://qs-test-bucket/cache/llm/"
+
+
+def test_llm_smoke_config_is_small_and_uses_the_configured_model():
+    cfg = load_build_config(Path("configs/dataset/smoke-llm.yaml"))
+    assert cfg.llm.enabled is True
+    assert cfg.llm.model_id == "eu.anthropic.claude-sonnet-4-6"
+    assert 10 <= cfg.llm.n_train + cfg.llm.n_test <= 20
 
 
 def test_build_unlabeled_reads_dataset_and_writes_unlabeled_version(s):

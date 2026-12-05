@@ -194,6 +194,16 @@ def test_role_mlflow_tracking_server_access(t):
     assert {"Fn::GetAtt": [server_id, "TrackingServerArn"]} in resources
 
 
+def test_role_describes_mlflow_tracking_server(t):
+    describe = [s for s in _statements(t) if "sagemaker:DescribeMlflowTrackingServer" in _actions(s)]
+    assert len(describe) == 1
+    assert describe[0]["Effect"] == "Allow"
+    (server_id,) = t.find_resources("AWS::SageMaker::MlflowTrackingServer").keys()
+    resource = describe[0]["Resource"]
+    resources = [resource] if isinstance(resource, dict) else resource
+    assert resources == [{"Fn::GetAtt": [server_id, "TrackingServerArn"]}]
+
+
 def test_outputs_named(t):
     assert {"BucketName", "RoleArn", "EcrCpuUri", "EcrGpuUri", "MlflowArn"} <= set(t.find_outputs("*"))
 

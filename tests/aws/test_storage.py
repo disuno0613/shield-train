@@ -47,7 +47,9 @@ def make_dataset(root: Path, *, nested: bool = False) -> Path:
     (root / "README.md").write_text("# card\n", encoding="utf-8")
     stats = {
         "version": root.name,
-        "files": {name: {"rows": 1, "sha256": _sha(root / name)} for name in listed},
+        "files": {
+            name: {"rows": 1, "sha256": _sha(root / name), "size": (root / name).stat().st_size} for name in listed
+        },
     }
     (root / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
     return root
@@ -396,3 +398,86 @@ def test_pull_dataset_skips_folder_markers(tmp_path, settings, aws):
 
     assert (dest / "train.jsonl").is_file()
     assert not (dest / "sub").exists()
+
+
+def test_verify_good_version_has_no_problems(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset, verify_dataset
+
+    push_dataset(make_dataset(tmp_path / "v1", nested=True), settings, "v1")
+
+    assert verify_dataset(settings, "v1") == []
+    assert verify_dataset(settings, "v1", deep=True) == []
+
+
+def test_verify_reports_missing_file(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset, verify_dataset
+
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1")
+    aws.delete_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/dev.jsonl")
+
+    problems = verify_dataset(settings, "v1")
+    assert problems == ["dev.jsonl: listed in stats.json but missing from S3"]
+
+
+def test_verify_reports_wrong_size(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset, verify_dataset
+
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1")
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl", Body=b"short")
+
+    problems = verify_dataset(settings, "v1")
+    assert problems == ["train.jsonl: 5 bytes in S3, 15 in stats.json"]
+
+
+def test_verify_deep_catches_same_size_corruption(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset, verify_dataset
+
+    src = make_dataset(tmp_path / "v1")
+    push_dataset(src, settings, "v1")
+    same_size = (src / "train.jsonl").read_bytes().replace(b"a", b"z")
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl", Body=same_size)
+
+    assert verify_dataset(settings, "v1") == []
+    assert verify_dataset(settings, "v1", deep=True) == ["train.jsonl: sha256 differs from stats.json"]
+
+
+def test_verify_flags_incomplete_and_unlisted(tmp_path, settings, aws):
+    from qshield.aws.storage import push_dataset, verify_dataset
+
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v9/train.jsonl", Body=b"partial")
+    assert verify_dataset(settings, "v9") == ["dataset v9 is incomplete: no stats.json under datasets/qshield-ner/v9/"]
+
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1")
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/leftover.jsonl", Body=b"x")
+    assert verify_dataset(settings, "v1") == ["leftover.jsonl: unlisted object in dataset v1"]
+
+
+def test_build_manifest_records_size(tmp_path):
+    from qshield.data.build import build_dataset, load_build_config
+
+    cfg = load_build_config("configs/dataset/smoke.yaml", out_root=tmp_path, version="sized")
+    stats = json.loads((build_dataset(cfg) / "stats.json").read_text(encoding="utf-8"))
+    for name, info in stats["files"].items():
+        assert info["size"] == (tmp_path / "sized" / name).stat().st_size
+
+
+def test_cli_dataset_verify_exit_codes(monkeypatch, tmp_path, settings, aws):
+    from typer.testing import CliRunner
+
+    from qshield import cli
+    from qshield.aws.storage import push_dataset
+
+    monkeypatch.setattr(cli.AwsSettings, "load", lambda *a, **k: settings)
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1")
+    runner = CliRunner()
+
+    good = runner.invoke(cli.app, ["dataset", "verify", "v1", "--deep"])
+    assert good.exit_code == 0, good.output
+    assert good.output.strip() == "verified v1 (sizes and sha256 checked)"
+
+    aws.delete_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/dev.jsonl")
+    bad = runner.invoke(cli.app, ["dataset", "verify", "v1"])
+    assert bad.exit_code == 1
+    assert "problem: dev.jsonl: listed in stats.json but missing from S3" in bad.output
+    assert "do not reuse this version" in bad.output
+    assert "Traceback" not in bad.output

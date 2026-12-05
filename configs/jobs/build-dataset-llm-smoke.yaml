@@ -1,0 +1,27 @@
+# LLM smoke build on SageMaker: 16 Bedrock calls through the seeded, continuously uploaded reply cache.
+# Run after build-dataset-smoke and before the full build. Acceptance: stats.json shows llm cache misses > 0,
+# llm_errors == 0, and s3://<bucket>/cache/llm/ has entries afterwards.
+name: build-dataset-llm-smoke
+kind: processing
+image: cpu
+instance_type: ml.m5.xlarge
+volume_gb: 50
+max_runtime_s: 3600
+inputs:
+  cache: cache
+outputs:
+  dataset: dataset
+  cache: cache
+continuous_outputs: [cache]
+dataset_version: smoke-llm-1
+command:
+  - build-dataset
+  - configs/dataset/smoke-llm.yaml
+  - --version
+  - "{dataset_version}"
+  - --out-root
+  - "{output:dataset}"
+  - --llm-cache
+  - "{output:cache}"
+  - --llm-cache-seed
+  - "{input:cache}"

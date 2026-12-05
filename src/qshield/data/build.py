@@ -561,7 +561,7 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None, *, sett
     for name, examples in splits.items():
         path = out_dir / f"{name}.jsonl"
         _write_split(path, examples)
-        file_info[path.name] = {"rows": len(examples), "sha256": _sha256(path)}
+        file_info[path.name] = {"rows": len(examples), "sha256": _sha256(path), "size": path.stat().st_size}
 
     stats: dict[str, Any] = {
         "version": cfg.version,

@@ -187,6 +187,13 @@ class QShieldStack(Stack):
         sagemaker_role.add_to_principal_policy(
             iam.PolicyStatement(actions=["sagemaker-mlflow:*"], resources=[server.attr_tracking_server_arn])
         )
+        # tracking.unready_status describes the server before logging (a job must not fail silently on AccessDenied).
+        sagemaker_role.add_to_principal_policy(
+            iam.PolicyStatement(
+                actions=["sagemaker:DescribeMlflowTrackingServer"],
+                resources=[server.attr_tracking_server_arn],
+            )
+        )
         return server.attr_tracking_server_arn
 
     def _budget(self, budget_usd: int, email: str) -> None:

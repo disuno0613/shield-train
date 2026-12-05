@@ -611,13 +611,21 @@ of the following:
   problems.
 - [ ] **Step 2:** The user puts the HF secret value and requests any missing quotas. Re-run `qshield aws check` until it
   is clean.
-- [ ] **Step 3:** `qshield image push cpu`, then `qshield launch configs/jobs/build-dataset-smoke.yaml --wait`.
-  Expected: `Completed`; `qshield dataset list` shows the smoke version; an MLflow run exists in `qshield-datasets`.
+- [ ] **Step 3:** `qshield image push cpu`, then `qshield mlflow start` and wait for `qshield mlflow status` to print
+  `Started` (runbook step 12). Then `qshield launch configs/jobs/build-dataset-smoke.yaml --wait`, then
+  `qshield dataset verify smoke-1 --deep`. Expected: `Completed`; verify passes; `qshield dataset list` shows the smoke
+  version; an MLflow run `dataset-smoke-1` exists in `qshield-datasets`.
 - [ ] **Step 4:** Re-launch the same job spec. Expected: the preflight refuses, because the version exists.
-- [ ] **Step 5:** `qshield raw push`, then `qshield launch configs/jobs/build-dataset.yaml --wait`. This requires
-  `llm.model_id` to be set; otherwise use the `--no-llm` variant and record that. Expected: `v1` is listed; record the
-  wall time, cost estimate and cache counts in the runbook.
-- [ ] **Step 6:** `qshield mlflow stop`. Commit the runbook updates: `docs: record first aws build`.
+- [ ] **Step 5:** LLM smoke, before the full build (runbook step 14). `qshield launch
+  configs/jobs/build-dataset-llm-smoke.yaml --wait`, then `qshield dataset verify smoke-llm-1 --deep` and
+  `qshield dataset pull smoke-llm-1`. Expected: `Completed`; verify passes; `stats.json` shows `llm.cache.misses` > 0,
+  `llm_errors` == 0 for train and test, and `llm.train.kept` + `llm.test.kept` > 0; `s3://<bucket>/cache/llm/` now has
+  entries. Stop here if any of these fail.
+- [ ] **Step 6:** `qshield raw push`, then `qshield launch configs/jobs/build-dataset.yaml --wait`. This requires
+  `llm.model_id` to be set; otherwise use the `--no-llm` variant and record that. Then `qshield dataset verify v1 --deep`.
+  Expected: `v1` verifies and is listed; record the wall time, cost estimate and cache counts in the runbook. A failed
+  verify means the version is not usable: investigate it, do not reuse the name.
+- [ ] **Step 7:** `qshield mlflow stop`. Commit the runbook updates: `docs: record first aws build`.
 
 ---
 

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -242,11 +243,73 @@ def pull_dataset(s: AwsSettings, version: str, dest: Path, s3: Any = None) -> Pa
     return dest
 
 
-def _list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
-    keys: list[str] = []
+def _list_objects(client: Any, bucket: str, prefix: str) -> dict[str, int]:
+    """Every object under ``prefix`` with its size in bytes."""
+    sizes: dict[str, int] = {}
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-        keys.extend(obj["Key"] for obj in page.get("Contents", []))
-    return sorted(keys)
+        for obj in page.get("Contents", []):
+            sizes[obj["Key"]] = obj["Size"]
+    return sizes
+
+
+def _list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
+    return sorted(_list_objects(client, bucket, prefix))
+
+
+def verify_dataset(s: AwsSettings, version: str, *, deep: bool = False, s3: Any = None) -> list[str]:
+    """Check complete dataset ``version`` in S3 against its ``stats.json``. Return the problems; [] means sound.
+
+    Only ``stats.json`` is downloaded. Every listed file must exist with the listed ``size``, and no object other
+    than the listed files, the dataset card and the unlabeled corpus may sit under the version. With ``deep``
+    every listed file is also downloaded and its sha256 compared with the manifest.
+    """
+    _check_version(version)
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    prefix = _version_prefix(s, version)
+    objects = _list_objects(client, bucket, prefix)
+    stats_key = f"{prefix}{STATS_NAME}"
+    if stats_key not in objects:
+        return [f"dataset {version} is incomplete: no {STATS_NAME} under {prefix}"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        stats_path = root / STATS_NAME
+        client.download_file(bucket, stats_key, str(stats_path))
+        try:
+            files = _manifest_files(stats_path)
+        except ManifestError as exc:
+            return [str(exc)]
+
+        problems: list[str] = []
+        for rel, info in files.items():
+            key = f"{prefix}{rel}"
+            if key not in objects:
+                problems.append(f"{rel}: listed in {STATS_NAME} but missing from S3")
+                continue
+            size = info.get("size")
+            if not isinstance(size, int):
+                problems.append(f"{rel}: {STATS_NAME} lists no size")
+            elif objects[key] != size:
+                problems.append(f"{rel}: {objects[key]} bytes in S3, {size} in {STATS_NAME}")
+        for key in sorted(objects):
+            rel = key[len(prefix) :]
+            if key == stats_key or not rel or rel.endswith("/") or rel in files or rel in _EXTRA_ALLOWED:
+                continue
+            problems.append(f"{rel}: unlisted object in dataset {version}")
+
+        if deep:
+            for rel, info in files.items():
+                key = f"{prefix}{rel}"
+                if key not in objects:
+                    continue
+                target = _confined_target(root, _safe_rel(rel))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                client.download_file(bucket, key, str(target))
+                if _sha256(target) != info.get("sha256"):
+                    problems.append(f"{rel}: sha256 differs from {STATS_NAME}")
+                target.unlink()
+        return problems
 
 
 def list_datasets(s: AwsSettings, s3: Any = None) -> list[str]:

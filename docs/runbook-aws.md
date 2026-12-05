@@ -8,12 +8,28 @@ PowerShell and a bash form where the shells differ. Commands that are the same i
 | Item | Cost |
 |---|---|
 | SageMaker Processing `ml.m5.xlarge` | about $0.23 per hour, billed while the job runs |
-| SageMaker MLflow Small | billed while the server runs: stop it when idle (step 14) |
+| SageMaker MLflow Small | billed while the server runs: stop it when idle (step 17) |
+| Bedrock LLM smoke (`build-dataset-llm-smoke`, 16 calls) | a few cents |
 | Bedrock full build (`build-dataset`, first run) | about $150 to $200 |
 | Bedrock cached re-run (LLM reply cache hit) | about $0 |
 
 The budget alarm is set to `budget_usd: 1000` in `infra/cdk.json`. No budget alarm is created unless
 `budget_email` is passed at deploy time (step 3).
+
+## Acceptance after every dataset job
+
+Job-written versions skip the checks that `qshield dataset push` runs (sha256 of every file, no extras, `stats.json`
+uploaded last). A Processing upload does none of that, so after every dataset job run one of these as a mandatory
+step, before you use the version:
+
+```
+qshield dataset verify <version> --deep
+qshield dataset pull <version>
+```
+
+`verify --deep` downloads every listed file and compares sha256 with `stats.json`. `pull` does the same while it
+downloads. A failed verify means the version is incomplete or altered. Treat it as not usable, read the job logs,
+and do not reuse the version name: a fixed build goes under a new version.
 
 ## Network
 
@@ -25,20 +41,22 @@ from the Hugging Face Hub.
 
 ### 0. Select the profile and region
 
-Every `aws` and `npx aws-cdk` command below reads these two variables. Set them in the same shell session before
-you run anything else. Without them the commands use your default profile.
+Every `aws` and `npx aws-cdk` command below reads these variables. Set them in the same shell session before you
+run anything else. Without them the commands use your default profile. The AWS CLI and botocore read
+`AWS_DEFAULT_REGION`, so set it as well as `AWS_REGION`.
 
 PowerShell:
 
 ```powershell
 $env:AWS_PROFILE = "qshield"
 $env:AWS_REGION = "eu-central-1"
+$env:AWS_DEFAULT_REGION = "eu-central-1"
 ```
 
 bash:
 
 ```sh
-export AWS_PROFILE=qshield AWS_REGION=eu-central-1
+export AWS_PROFILE=qshield AWS_REGION=eu-central-1 AWS_DEFAULT_REGION=eu-central-1
 ```
 
 ### 1. Check the profile
@@ -54,7 +72,7 @@ If it uses access keys, configure them for the profile instead with `aws configu
 Then confirm the identity (same in both shells):
 
 ```
-aws sts get-caller-identity
+aws sts get-caller-identity --region eu-central-1
 ```
 
 Note the 12-digit `Account` value. Step 2 needs it.
@@ -87,7 +105,7 @@ terminal: it lands in shell history and on screen. Then store it in the secret `
 (same in both shells):
 
 ```
-aws secretsmanager put-secret-value --secret-id qshield/hf-token --secret-string file://<path-to-token-file>
+aws secretsmanager put-secret-value --region eu-central-1 --secret-id qshield/hf-token --secret-string file://<path-to-token-file>
 ```
 
 ### 5. Check Bedrock model access
@@ -124,12 +142,15 @@ in Service Quotas. Plan 3 adds the GPU quotas `ml.g5.xlarge` and `ml.g6.xlarge` 
 
 ### 9. Build and push the CPU image
 
-Pick one tree state and use it for this step and for steps 10 and 12. The image tag is the git short SHA, or
-`<sha>-dirty` when the tree has uncommitted changes. The `--allow-dirty` flag tags a dirty tree this way.
+Pick one tree state and use it for every command from this step on. The image tag is the git short SHA. It
+becomes `<sha>-dirty` when a tracked file with uncommitted changes is not excluded by `.dockerignore`. The `--allow-dirty`
+flag tags such a tree this way. The notebook `test_kz_gliner.ipynb` does not count: `.dockerignore` excludes
+`*.ipynb`, so its modification leaves the tag as the clean SHA. Any other modified tracked file does count.
 
-The working tree is currently dirty (`test_kz_gliner.ipynb` is modified). So either commit or stash the changes
-and run without the flag, or pass `--allow-dirty` to every one of these commands. Do not mix them: `aws check` and
-`launch` look for the tag that the current tree produces. A different tag is not in ECR and the preflight fails.
+If `qshield` refuses the tree, either commit the change and run without the flag, or pass `--allow-dirty` to every
+one of these commands. Do not mix them: `aws check` and `launch` look for the tag that the current tree produces. A
+different tag is not in ECR and the preflight fails. A `<sha>-dirty` tag is reused by different dirty trees, so it
+does not identify one exact build. Prefer committing before a real build.
 
 ```
 qshield image build cpu --allow-dirty
@@ -156,22 +177,81 @@ Nothing is submitted. Use the same `--allow-dirty` choice as step 9 (same in bot
 qshield aws check configs/jobs/build-dataset.yaml --allow-dirty
 ```
 
-### 12. Launch the full dataset build
+### 12. Start MLflow
+
+The stack creates the tracking server but does not start it. A job skips MLflow logging when the server is not
+`Started`, and it logs a warning and continues. Start it before the cloud smoke builds (billed while it runs):
+
+```
+qshield mlflow start
+qshield mlflow status
+```
+
+Repeat `qshield mlflow status` until it prints `Started`. It can take several minutes.
+
+### 13. Cloud smoke build
+
+No inputs and no LLM. This proves the image, the role, the S3 output and the MLflow logging end to end. Use the
+same `--allow-dirty` choice as step 9 (same in both shells):
+
+```
+qshield aws check configs/jobs/build-dataset-smoke.yaml --allow-dirty
+qshield launch configs/jobs/build-dataset-smoke.yaml --wait --allow-dirty
+qshield dataset verify smoke-1 --deep
+```
+
+Expected: the job completes, `smoke-1` verifies, and an MLflow run `dataset-smoke-1` exists in the `qshield-datasets`
+experiment.
+
+### 14. LLM smoke build
+
+Sixteen Bedrock calls (`configs/dataset/smoke-llm.yaml`), a few cents. It runs the same cache path as the full
+build: the seed is read from `cache/llm/`, and new replies are written back continuously. Run it before the full
+build, so the Bedrock IAM, the cache upload and the error accounting are not first exercised by the expensive build.
+Same `--allow-dirty` choice as step 9 (same in both shells):
+
+```
+qshield aws check configs/jobs/build-dataset-llm-smoke.yaml --allow-dirty
+qshield launch configs/jobs/build-dataset-llm-smoke.yaml --wait --allow-dirty
+qshield dataset verify smoke-llm-1 --deep
+qshield dataset pull smoke-llm-1
+```
+
+Then read `data/smoke-llm-1/stats.json` and check:
+
+- `llm.cache.misses` is greater than 0 (replies came from Bedrock on this run);
+- `llm.train.llm_errors` and `llm.test.llm_errors` are 0, and `llm_error_codes` is empty;
+- `llm.train.kept` plus `llm.test.kept` is greater than 0.
+
+Then confirm the cache is in S3. Take the bucket name from `configs/aws.local.yaml`:
+
+```
+aws s3 ls s3://<bucket>/cache/llm/ --recursive --summarize --region eu-central-1
+```
+
+The listing shows the cache entries (`<key[:2]>/<key>.json`). If `misses` is above 0 but the listing has no entries,
+the continuous upload failed. Stop and investigate before step 15.
+
+### 15. Launch the full dataset build
 
 Use the same `--allow-dirty` choice as step 9 (same in both shells):
 
 ```
+qshield aws check configs/jobs/build-dataset.yaml --allow-dirty
 qshield launch configs/jobs/build-dataset.yaml --wait --allow-dirty
+qshield dataset verify v1 --deep
 ```
 
-### 13. List and pull the dataset
+Expected: `v1` verifies. A failed verify means "do not use", as described in the acceptance section above.
+
+### 16. List and pull the dataset
 
 ```
 qshield dataset list
 qshield dataset pull v1
 ```
 
-### 14. Stop MLflow when idle
+### 17. Stop MLflow when idle
 
 ```
 qshield mlflow stop
@@ -186,6 +266,7 @@ raw input. It downloads Wikipedia from the Hugging Face Hub, so it needs outboun
 ```
 qshield aws check configs/jobs/build-unlabeled.yaml --allow-dirty
 qshield launch configs/jobs/build-unlabeled.yaml --wait --allow-dirty
+qshield dataset verify v1-unlabeled --deep
 ```
 
 ## Local smoke run
