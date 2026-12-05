@@ -329,3 +329,64 @@ def test_generate_auth_error_reraises_at_once():
     with pytest.raises(ClientError):
         list(generate(client, _parallel_specs(5), random.Random(0)))
     assert client.calls == 1
+
+
+def test_generate_all_calls_failed_raises_below_min_calls():
+    # Three calls are far below min_calls_for_rate, but a run where every call failed must not return silently.
+    with pytest.raises(RuntimeError, match="all 3 LLM calls failed"):
+        list(generate(_Raising(), _parallel_specs(3), random.Random(0)))
+
+
+def test_generate_partial_failures_below_min_calls_do_not_raise():
+    specs = _parallel_specs(10)
+    bad = specs[2].values[0][1]
+    kept = list(generate(FlakyEcho(bad), specs, random.Random(0)))
+    assert kept and generate.stats.llm_errors == 1
+
+
+class _CodedFailures(ScrambledEcho):
+    """Raises the given exception for the prompt that carries each value, echoes the rest."""
+
+    def __init__(self, failures):
+        self.failures = failures
+
+    def complete(self, system, user):
+        for value, exc in self.failures.items():
+            if value in user:
+                raise exc
+        return super().complete(system, user)
+
+
+def test_generate_counts_error_codes():
+    specs = _parallel_specs(40)
+    failures = {
+        specs[3].values[0][1]: ClientError({"Error": {"Code": "ValidationException", "Message": "x"}}, "Converse"),
+        specs[5].values[0][1]: ClientError({"Error": {"Code": "ValidationException", "Message": "x"}}, "Converse"),
+        specs[7].values[0][1]: RuntimeError("socket reset"),
+    }
+    list(generate(_CodedFailures(failures), specs, random.Random(0)))
+    assert generate.stats.llm_errors == 3
+    assert generate.stats.llm_error_codes == {"ValidationException": 2, "RuntimeError": 1}
+
+
+def test_llm_error_codes_reach_stats_json(tmp_path):
+    import dataclasses
+
+    from qshield.data.build import build_dataset, load_build_config
+
+    class EchoEverySeventh(ScrambledEcho):
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, system, user):
+            self.calls += 1
+            if self.calls % 7 == 0:
+                raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "x"}}, "Converse")
+            return super().complete(system, user)
+
+    cfg = load_build_config(Path("configs/dataset/smoke.yaml"), out_root=tmp_path, version="codes")
+    cfg.llm = dataclasses.replace(cfg.llm, enabled=True, n_train=14, n_test=0, concurrency=1)
+    out = build_dataset(cfg, llm_client=EchoEverySeventh())
+    stats = json.loads((out / "stats.json").read_text(encoding="utf-8"))
+    assert stats["llm"]["train"]["llm_error_codes"] == {"ThrottlingException": 2}
+    assert stats["llm"]["train"]["llm_errors"] == 2

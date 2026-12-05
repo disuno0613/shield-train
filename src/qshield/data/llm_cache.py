@@ -3,6 +3,7 @@
 The key is ``sha256(json.dumps([model_id, system, user]))``. Each entry is one UTF-8 JSON file at
 ``<cache_dir>/<key[:2]>/<key>.json``. Writes go to a temp file in the same directory and then
 ``os.replace``, so a reader never sees a partial entry. Temp files end in ``.tmp`` and are never read.
+An empty or whitespace-only reply is never written, and an entry holding one is treated as a miss.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ class CachingClient:
         if not isinstance(data, dict):
             return None
         response = data.get("response")
-        if not isinstance(response, str):
+        if not isinstance(response, str) or not response.strip():
             return None
         if data.get("model_id") != self._model_id or data.get("system") != system or data.get("user") != user:
             return None
@@ -97,8 +98,10 @@ class CachingClient:
         with self._lock:
             self.misses += 1
         response = self._inner.complete(system, user)
-        entry = {"system": system, "user": user, "model_id": self._model_id, "response": response}
-        _write_atomic(target, json.dumps(entry, ensure_ascii=False))
+        # An empty or whitespace-only reply is returned but never stored: it would be served forever.
+        if response.strip():
+            entry = {"system": system, "user": user, "model_id": self._model_id, "response": response}
+            _write_atomic(target, json.dumps(entry, ensure_ascii=False))
         return response
 
     def stats(self) -> dict[str, Any]:

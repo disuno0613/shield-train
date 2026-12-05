@@ -176,3 +176,23 @@ def test_seed_entry_for_other_request_is_a_miss(tmp_path):
     inner = CountingFake('{"text": "fresh"}')
     assert CachingClient(inner, cache, "m", seed_dir=seed).complete("s", "u") == '{"text": "fresh"}'
     assert inner.calls == 1
+
+
+def test_empty_reply_is_returned_but_never_cached(tmp_path):
+    inner = CountingFake("  \n")
+    c = CachingClient(inner, tmp_path, "m")
+    assert c.complete("s", "u") == "  \n"
+    assert c.complete("s", "u") == "  \n"
+    assert inner.calls == 2
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_empty_cached_entry_is_a_miss(tmp_path):
+    key = _key("m", "s", "u")
+    (tmp_path / key[:2]).mkdir()
+    target = tmp_path / key[:2] / f"{key}.json"
+    target.write_text(json.dumps({"system": "s", "user": "u", "model_id": "m", "response": ""}), encoding="utf-8")
+    inner = CountingFake('{"text": "fresh"}')
+    assert CachingClient(inner, tmp_path, "m").complete("s", "u") == '{"text": "fresh"}'
+    assert inner.calls == 1
+    assert json.loads(target.read_text(encoding="utf-8"))["response"] == '{"text": "fresh"}'

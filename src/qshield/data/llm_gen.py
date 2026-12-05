@@ -72,6 +72,8 @@ class GenerateStats:
     overlap: int = 0
     misaligned: int = 0
     llm_errors: int = 0
+    # Count per error code of the calls that raised: a ClientError's code, else the exception class name.
+    llm_error_codes: dict[str, int] = field(default_factory=dict)
 
 
 # Auth failures will fail every later call too, so they stop the run at once instead of being counted.
@@ -201,11 +203,26 @@ def _replies(
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _error_code(exc: BaseException) -> str:
+    if isinstance(exc, ClientError):
+        return str(exc.response.get("Error", {}).get("Code", "Unknown"))
+    return type(exc).__name__
+
+
 def _check_error_rate(stats: GenerateStats, processed: int, max_error_rate: float, min_calls: int) -> None:
     if processed >= min_calls and stats.llm_errors / processed > max_error_rate:
         raise RuntimeError(
             f"LLM error rate {stats.llm_errors}/{processed} exceeds {max_error_rate:.2%}; "
             "the build is stopped so a broken endpoint does not produce a biased dataset"
+        )
+
+
+def _check_not_all_failed(stats: GenerateStats, processed: int) -> None:
+    """End-of-run check, whatever the run size: if every call failed, the run must not return silently."""
+    if processed >= 1 and stats.llm_errors == processed:
+        raise RuntimeError(
+            f"all {processed} LLM calls failed (error codes: {dict(sorted(stats.llm_error_codes.items()))}); "
+            "no LLM rows were produced"
         )
 
 
@@ -223,6 +240,8 @@ def _generate(
     for index, (spec, reply) in enumerate(zip(specs, _replies(client, requests, max_workers))):
         if isinstance(reply, BaseException):
             stats.llm_errors += 1
+            code = _error_code(reply)
+            stats.llm_error_codes[code] = stats.llm_error_codes.get(code, 0) + 1
             _check_error_rate(stats, index + 1, max_error_rate, min_calls_for_rate)
             continue
         text = _parse_text(reply)
@@ -255,6 +274,7 @@ def _generate(
             continue
         stats.kept += 1
         yield example
+    _check_not_all_failed(stats, len(specs))
 
 
 def generate(
@@ -275,6 +295,8 @@ def generate(
     A call that raises (other than an auth error) drops its spec and counts in ``llm_errors``. Once at
     least ``min_calls_for_rate`` specs are processed and ``llm_errors / processed`` exceeds
     ``max_error_rate``, a ``RuntimeError`` is raised. Auth errors (``FATAL_ERROR_CODES``) re-raise at once.
+    When every call of a non-empty run fails, a ``RuntimeError`` is raised at the end whatever the run size.
+    Error counts per code are kept in ``llm_error_codes``.
 
     Skipped specs are counted in ``generate.stats`` (a ``GenerateStats``) for the most recent call.
     ``rng`` is accepted for the generator interface; the model's sampling is not seedable through
