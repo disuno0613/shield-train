@@ -71,6 +71,15 @@ class GenerateStats:
     missing_values: int = 0
     overlap: int = 0
     misaligned: int = 0
+    llm_errors: int = 0
+
+
+# Auth failures will fail every later call too, so they stop the run at once instead of being counted.
+FATAL_ERROR_CODES = frozenset({"AccessDeniedException", "UnrecognizedClientException", "ExpiredTokenException"})
+# Transient service errors, retried with full jitter by BedrockClient.
+RETRY_ERROR_CODES = frozenset({
+    "ThrottlingException", "ModelTimeoutException", "ServiceUnavailableException", "InternalServerException",
+})
 
 
 def build_request(spec: PromptSpec) -> tuple[str, str]:
@@ -155,27 +164,67 @@ def _parse_text(raw: str) -> str | None:
     return data["text"]
 
 
-def _replies(client: LLMClient, requests: list[tuple[str, str]], max_workers: int) -> Iterator[str]:
-    """Yield the reply to each request in request order. With ``max_workers > 1`` all calls are submitted up front."""
+def _is_fatal(exc: BaseException) -> bool:
+    return isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in FATAL_ERROR_CODES
+
+
+def _replies(
+    client: LLMClient, requests: list[tuple[str, str]], max_workers: int
+) -> Iterator[str | BaseException]:
+    """Yield each request's reply, or the exception it raised, in request order.
+
+    Fatal errors (auth) are re-raised at once. Other exceptions are yielded so the caller can count them.
+    With ``max_workers > 1`` all calls are submitted up front.
+    """
     if max_workers <= 1:
         for system, user in requests:
-            yield client.complete(system, user)
+            try:
+                reply: str | BaseException = client.complete(system, user)
+            except Exception as exc:
+                if _is_fatal(exc):
+                    raise
+                reply = exc
+            yield reply
         return
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
         futures = [pool.submit(client.complete, system, user) for system, user in requests]
         for future in futures:
-            yield future.result()
+            try:
+                reply = future.result()
+            except Exception as exc:
+                if _is_fatal(exc):
+                    raise
+                reply = exc
+            yield reply
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _check_error_rate(stats: GenerateStats, processed: int, max_error_rate: float, min_calls: int) -> None:
+    if processed >= min_calls and stats.llm_errors / processed > max_error_rate:
+        raise RuntimeError(
+            f"LLM error rate {stats.llm_errors}/{processed} exceeds {max_error_rate:.2%}; "
+            "the build is stopped so a broken endpoint does not produce a biased dataset"
+        )
+
+
 def _generate(
-    client: LLMClient, specs: list[PromptSpec], source: str, stats: GenerateStats, max_workers: int
+    client: LLMClient,
+    specs: list[PromptSpec],
+    source: str,
+    stats: GenerateStats,
+    max_workers: int,
+    max_error_rate: float,
+    min_calls_for_rate: int,
 ) -> Iterator[Example]:
     requests = [build_request(spec) for spec in specs]
     # Stats are updated here, on the consuming thread only, so worker threads never touch them.
     for index, (spec, reply) in enumerate(zip(specs, _replies(client, requests, max_workers))):
+        if isinstance(reply, BaseException):
+            stats.llm_errors += 1
+            _check_error_rate(stats, index + 1, max_error_rate, min_calls_for_rate)
+            continue
         text = _parse_text(reply)
         if text is None:
             stats.bad_json += 1
@@ -215,11 +264,17 @@ def generate(
     *,
     source: str = "llm",
     max_workers: int = 1,
+    max_error_rate: float = 0.02,
+    min_calls_for_rate: int = 50,
 ) -> Iterator[Example]:
     """Yield one example per spec whose reply parses and whose values all survive.
 
     With ``max_workers > 1`` the client is called from a thread pool, but examples are yielded in spec
     order, so the output and the stats match ``max_workers=1`` exactly.
+
+    A call that raises (other than an auth error) drops its spec and counts in ``llm_errors``. Once at
+    least ``min_calls_for_rate`` specs are processed and ``llm_errors / processed`` exceeds
+    ``max_error_rate``, a ``RuntimeError`` is raised. Auth errors (``FATAL_ERROR_CODES``) re-raise at once.
 
     Skipped specs are counted in ``generate.stats`` (a ``GenerateStats``) for the most recent call.
     ``rng`` is accepted for the generator interface; the model's sampling is not seedable through
@@ -227,7 +282,7 @@ def generate(
     """
     stats = GenerateStats()
     generate.stats = stats  # type: ignore[attr-defined]
-    return _generate(client, specs, source, stats, max_workers)
+    return _generate(client, specs, source, stats, max_workers, max_error_rate, min_calls_for_rate)
 
 
 def _contract(factory: ValueFactory, lang: str) -> str:
@@ -316,10 +371,13 @@ def make_specs(
 
 
 class BedrockClient:
-    """``LLMClient`` backed by Bedrock ``converse``. Retries ``ThrottlingException`` with exponential backoff.
+    """``LLMClient`` backed by Bedrock ``converse``.
 
-    ``model_id`` has no default and is never hardcoded here. ``client`` and ``sleep`` are injectable
-    for tests.
+    Retries ``RETRY_ERROR_CODES`` with exponential backoff and full jitter (sleep ``uniform(0, base * 2**attempt)``).
+    Any other error, including auth errors, is raised at once.
+
+    ``model_id`` has no default and is never hardcoded here. ``client``, ``sleep`` and ``uniform`` are
+    injectable for tests.
     """
 
     def __init__(
@@ -332,10 +390,12 @@ class BedrockClient:
         max_retries: int = 5,
         base_delay: float = 1.0,
         max_tokens: int = 1024,
+        uniform: Callable[[float, float], float] = random.uniform,
     ) -> None:
         self.model_id = model_id
         self._client = client if client is not None else boto3.client("bedrock-runtime", region_name=region)
         self._sleep = sleep
+        self._uniform = uniform
         self.max_retries = max_retries
         self.base_delay = base_delay
         self.max_tokens = max_tokens
@@ -352,9 +412,9 @@ class BedrockClient:
                 response = self._client.converse(**request)
             except ClientError as exc:
                 code = exc.response.get("Error", {}).get("Code")
-                if code != "ThrottlingException" or attempt == self.max_retries:
+                if code not in RETRY_ERROR_CODES or attempt == self.max_retries:
                     raise
-                self._sleep(self.base_delay * 2**attempt)
+                self._sleep(self._uniform(0.0, self.base_delay * 2**attempt))
                 continue
             content = response["output"]["message"]["content"]
             return "".join(block["text"] for block in content if "text" in block)

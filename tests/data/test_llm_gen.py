@@ -10,6 +10,8 @@ import pytest
 from botocore.exceptions import ClientError
 
 from qshield.data.llm_gen import (
+    FATAL_ERROR_CODES,
+    RETRY_ERROR_CODES,
     BedrockClient,
     PromptSpec,
     build_request,
@@ -148,7 +150,9 @@ class FakeRuntime:
 
 def test_bedrock_backoff_on_throttling():
     runtime, sleeps = FakeRuntime(2), []
-    client = BedrockClient(model_id="test-model", region="eu-central-1", client=runtime, sleep=sleeps.append)
+    # The upper bound of each jitter window: the backoff sequence is 1.0, 2.0.
+    client = BedrockClient(model_id="test-model", region="eu-central-1", client=runtime, sleep=sleeps.append,
+                           uniform=lambda lo, hi: hi)
     assert client.complete("sys", "usr") == '{"text": "ok"}'
     assert sleeps == [1.0, 2.0]
     assert runtime.calls[0]["modelId"] == "test-model"
@@ -243,3 +247,85 @@ def test_generate_parallel_stats_counted_in_order():
     fake = Fake('{"text": "Без имени"}')
     assert list(generate(fake, specs, random.Random(0), max_workers=4)) == []
     assert generate.stats.missing_values == 20 and generate.stats.kept == 0
+
+
+@pytest.mark.parametrize("code", sorted(RETRY_ERROR_CODES))
+def test_bedrock_retries_transient_codes(code):
+    runtime, sleeps = FakeRuntime(1, code), []
+    client = BedrockClient(model_id="m", region="eu-central-1", client=runtime, sleep=sleeps.append,
+                           uniform=lambda lo, hi: hi)
+    assert client.complete("sys", "usr") == '{"text": "ok"}'
+    assert len(runtime.calls) == 2 and sleeps == [1.0]
+
+
+@pytest.mark.parametrize("code", sorted(FATAL_ERROR_CODES))
+def test_bedrock_auth_errors_raise_immediately(code):
+    runtime, sleeps = FakeRuntime(5, code), []
+    client = BedrockClient(model_id="m", region="eu-central-1", client=runtime, sleep=sleeps.append)
+    with pytest.raises(ClientError):
+        client.complete("sys", "usr")
+    assert len(runtime.calls) == 1 and sleeps == []
+
+
+def test_bedrock_full_jitter_bounds():
+    windows, sleeps = [], []
+
+    def record(lo, hi):
+        windows.append((lo, hi))
+        return lo
+
+    runtime = FakeRuntime(3)
+    client = BedrockClient(model_id="m", region="eu-central-1", client=runtime, sleep=sleeps.append,
+                           base_delay=0.5, uniform=record)
+    client.complete("sys", "usr")
+    assert windows == [(0.0, 0.5), (0.0, 1.0), (0.0, 2.0)]
+    assert sleeps == [0.0, 0.0, 0.0]
+
+
+class FlakyEcho(ScrambledEcho):
+    """Fails the call whose prompt carries ``bad_value``, like a single Bedrock error."""
+
+    def __init__(self, bad_value):
+        self.bad_value = bad_value
+
+    def complete(self, system, user):
+        if self.bad_value in user:
+            raise RuntimeError("boom")
+        return super().complete(system, user)
+
+
+def test_generate_parallel_survives_one_error_and_matches_serial():
+    specs = _parallel_specs(40)
+    bad = specs[3].values[0][1]
+    serial = list(generate(FlakyEcho(bad), specs, random.Random(0)))
+    serial_stats = dataclasses.asdict(generate.stats)
+    parallel = list(generate(FlakyEcho(bad), specs, random.Random(0), max_workers=8))
+    assert parallel == serial
+    assert dataclasses.asdict(generate.stats) == serial_stats
+    assert generate.stats.llm_errors == 1
+
+
+def test_generate_error_rate_above_threshold_raises():
+    specs = _parallel_specs(60)
+    with pytest.raises(RuntimeError, match="error rate"):
+        list(generate(_Raising(), specs, random.Random(0)))
+
+
+class _Raising:
+    def complete(self, system, user):
+        raise RuntimeError("down")
+
+
+def test_generate_auth_error_reraises_at_once():
+    class Denied:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, system, user):
+            self.calls += 1
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "x"}}, "Converse")
+
+    client = Denied()
+    with pytest.raises(ClientError):
+        list(generate(client, _parallel_specs(5), random.Random(0)))
+    assert client.calls == 1

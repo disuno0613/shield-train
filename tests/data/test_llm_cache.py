@@ -132,3 +132,47 @@ def test_cached_rebuild_is_byte_identical(tmp_path):
     stats = json.loads((second / "stats.json").read_text(encoding="utf-8"))
     assert stats["llm"]["cache"]["misses"] == 0 and stats["llm"]["cache"]["hits"] > 0
     assert all(not p.name.endswith(".tmp") for p in cache_dir.rglob("*"))
+
+
+@pytest.mark.parametrize("bad", [
+    "",
+    "{not json",
+    '["a list"]',
+    '{"system": "s", "user": "u", "model_id": "m"}',
+    '{"system": "s", "user": "u", "model_id": "m", "response": 5}',
+    '{"system": "s", "user": "OTHER", "model_id": "m", "response": "stale"}',
+])
+def test_corrupt_cache_entry_refetched_and_overwritten(tmp_path, bad):
+    key = _key("m", "s", "u")
+    (tmp_path / key[:2]).mkdir()
+    target = tmp_path / key[:2] / f"{key}.json"
+    target.write_text(bad, encoding="utf-8")
+    inner = CountingFake('{"text": "fresh"}')
+    c = CachingClient(inner, tmp_path, "m")
+    assert c.complete("s", "u") == '{"text": "fresh"}'
+    assert inner.calls == 1 and c.misses == 1
+    assert json.loads(target.read_text(encoding="utf-8"))["response"] == '{"text": "fresh"}'
+
+
+def test_corrupt_seed_entry_ignored_and_not_persisted(tmp_path):
+    seed, cache = tmp_path / "seed", tmp_path / "cache"
+    key = _key("m", "s", "u")
+    (seed / key[:2]).mkdir(parents=True)
+    (seed / key[:2] / f"{key}.json").write_text("{truncated", encoding="utf-8")
+    inner = CountingFake('{"text": "fresh"}')
+    c = CachingClient(inner, cache, "m", seed_dir=seed)
+    assert c.complete("s", "u") == '{"text": "fresh"}'
+    assert inner.calls == 1
+    stored = json.loads((cache / key[:2] / f"{key}.json").read_text(encoding="utf-8"))
+    assert stored == {"system": "s", "user": "u", "model_id": "m", "response": '{"text": "fresh"}'}
+
+
+def test_seed_entry_for_other_request_is_a_miss(tmp_path):
+    seed, cache = tmp_path / "seed", tmp_path / "cache"
+    key = _key("m", "s", "u")
+    (seed / key[:2]).mkdir(parents=True)
+    (seed / key[:2] / f"{key}.json").write_text(
+        json.dumps({"system": "s", "user": "OTHER", "model_id": "m", "response": "stale"}), encoding="utf-8")
+    inner = CountingFake('{"text": "fresh"}')
+    assert CachingClient(inner, cache, "m", seed_dir=seed).complete("s", "u") == '{"text": "fresh"}'
+    assert inner.calls == 1

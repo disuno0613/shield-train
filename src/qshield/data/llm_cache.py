@@ -60,23 +60,36 @@ class CachingClient:
     def _path(self, root: Path, key: str) -> Path:
         return root / key[:2] / f"{key}.json"
 
-    def _read(self, path: Path) -> str | None:
+    def _read_valid(self, path: Path, system: str, user: str) -> str | None:
+        """Return the stored response, or None if the file is absent, unreadable, malformed or for another request."""
         if not path.is_file():
             return None
-        return json.loads(path.read_text(encoding="utf-8"))["response"]
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        response = data.get("response")
+        if not isinstance(response, str):
+            return None
+        if data.get("model_id") != self._model_id or data.get("system") != system or data.get("user") != user:
+            return None
+        return response
 
     def complete(self, system: str, user: str) -> str:
         key = cache_key(self._model_id, system, user)
         with self._lock:
             self._keys.add(key)
         target = self._path(self._cache_dir, key)
-        cached = self._read(target)
+        # A corrupt or mismatched entry is a miss: it is refetched and overwritten below.
+        cached = self._read_valid(target, system, user)
         if cached is None and self._seed_dir is not None:
-            seeded = self._path(self._seed_dir, key)
-            if seeded.is_file():
-                text = seeded.read_text(encoding="utf-8")
-                _write_atomic(target, text)
-                cached = json.loads(text)["response"]
+            cached = self._read_valid(self._path(self._seed_dir, key), system, user)
+            if cached is not None:
+                # Write from validated fields, never raw seed bytes, so no corruption is persisted.
+                entry = {"system": system, "user": user, "model_id": self._model_id, "response": cached}
+                _write_atomic(target, json.dumps(entry, ensure_ascii=False))
         if cached is not None:
             with self._lock:
                 self.hits += 1

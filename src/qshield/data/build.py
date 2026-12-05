@@ -97,6 +97,8 @@ class LLMConfig:
     test_topics: list[str] = field(default_factory=list)
     concurrency: int = 8
     cache_dir: str | None = None
+    max_error_rate: float = 0.02
+    min_calls_for_rate: int = 50
 
 
 @dataclass
@@ -297,13 +299,18 @@ def _llm_examples(
     styles: list[str],
     topics: list[str],
     rng: random.Random,
-    concurrency: int,
+    llm_cfg: LLMConfig,
 ) -> tuple[list[Example], Any]:
     if n <= 0:
         return [], None
     factory = ValueFactory(pools, rng)
     specs = llm_gen.make_specs(factory, n, list(LLM_LANGS), styles, topics, rng)
-    examples = list(llm_gen.generate(client, specs, rng, source="llm", max_workers=concurrency))
+    examples = list(
+        llm_gen.generate(
+            client, specs, rng, source="llm", max_workers=llm_cfg.concurrency,
+            max_error_rate=llm_cfg.max_error_rate, min_calls_for_rate=llm_cfg.min_calls_for_rate,
+        )
+    )
     return examples, dataclasses.asdict(llm_gen.generate.stats)  # type: ignore[attr-defined]
 
 
@@ -466,12 +473,10 @@ def build_dataset(cfg: BuildConfig, llm_client: LLMClient | None = None) -> Path
     llm_stats: dict[str, Any] = {"train": None, "test": None}
     if client is not None:
         llm_train, llm_stats["train"] = _llm_examples(
-            client, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng,
-            cfg.llm.concurrency,
+            client, train_pools, cfg.llm.n_train, cfg.llm.train_styles, cfg.llm.train_topics, rng, cfg.llm,
         )
         llm_test, llm_stats["test"] = _llm_examples(
-            client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng,
-            cfg.llm.concurrency,
+            client, heldout_pools, cfg.llm.n_test, cfg.llm.test_styles, cfg.llm.test_topics, rng, cfg.llm,
         )
         if caching is not None:
             llm_stats["cache"] = caching.stats()
