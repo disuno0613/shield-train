@@ -61,3 +61,18 @@ def test_iban_with_nbsp_and_thin_space_groups():
     text = "IBAN KZ86\u00a0125K\u202fZT50\u00a00410\u00a00100"
     ents = apply_rules(text, [])
     assert [(e.type, e.start, e.end) for e in ents] == [("IBAN", 5, len(text))]
+
+
+def test_iban_followed_by_words_on_same_line():
+    ents = apply_rules("IBAN KZ86 125K ZT50 0410 0100 and more", [])
+    assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86 125K ZT50 0410 0100")]
+
+
+def test_iban_followed_by_words_on_next_line():
+    ents = apply_rules("IBAN KZ86 125K ZT50 0410 0100\nand more", [])
+    assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86 125K ZT50 0410 0100")]
+
+
+def test_iban_compact_followed_by_cyrillic_word():
+    ents = apply_rules("IBAN KZ86125KZT5004100100 и далее", [])
+    assert [(e.type, e.text) for e in ents] == [("IBAN", "KZ86125KZT5004100100")]

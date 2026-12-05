@@ -68,6 +68,28 @@ def _trim_candidate(text: str, start: int, end: int) -> tuple[int, int]:
     return new_start, new_start + len(body)
 
 
+_MIN_IBAN_ALNUM = 15
+
+
+def _iban_cuts(text: str, start: int, end: int) -> list[int]:
+    """End offsets for shorter IBAN candidates: cut at each inner whitespace, longest first.
+
+    Stops once fewer than ``_MIN_IBAN_ALNUM`` alphanumerics would remain. Each cut ends on the last
+    kept character, so no trailing whitespace is included.
+    """
+    cuts = []
+    for m in reversed(list(re.finditer(r"\s", text[start:end]))):
+        cut = start + m.start()
+        if sum(1 for c in text[start:cut] if c.isalnum()) < _MIN_IBAN_ALNUM:
+            break
+        cuts.append(cut)
+    return cuts
+
+
+def _classify_span(doc: _Document, start: int, end: int) -> tuple[str, dict]:
+    return classify_number(doc.text[start:end], doc.context(start, end))
+
+
 def _model_entity(doc: _Document, span: Span) -> Entity:
     raw = doc.text[span.start : span.end]
     if span.label == "NUM_ID":
@@ -102,8 +124,13 @@ def apply_rules(text: str, model_spans: list[Span], candidate_union: bool = True
                 start, end = _trim_candidate(text, m.start(), m.end())
                 if start >= end or _overlaps(start, end, taken):
                     continue
-                raw = text[start:end]
-                typ, meta = classify_number(raw, doc.context(start, end))
+                typ, meta = _classify_span(doc, start, end)
+                if pattern is _IBAN_CANDIDATE_RE and typ != "IBAN":
+                    for cut in _iban_cuts(text, start, end):
+                        cut_typ, cut_meta = _classify_span(doc, start, cut)
+                        if cut_typ == "IBAN":
+                            end, typ, meta = cut, cut_typ, cut_meta
+                            break
                 if typ in _UNION_TYPES:
                     classified.append((start, end, typ, meta))
         # Longest candidate wins when the two patterns overlap.
