@@ -266,6 +266,68 @@ def test_mlflow_disabled():
     assert "MlflowArn" not in t.find_outputs("*")
 
 
+def _policy_statements_for_role(template, role_prefix: str) -> list[dict]:
+    """Statements of every AWS::IAM::Policy attached to the role whose logical id starts with role_prefix."""
+    (role_id,) = [k for k in template.find_resources("AWS::IAM::Role") if k.startswith(role_prefix)]
+    out: list[dict] = []
+    for res in template.find_resources("AWS::IAM::Policy").values():
+        if {"Ref": role_id} in res["Properties"]["Roles"]:
+            out.extend(res["Properties"]["PolicyDocument"]["Statement"])
+    return out
+
+
+def test_sagemaker_role_puts_metrics_only_in_sagemaker_namespace(t):
+    metrics = [s for s in _statements(t) if "cloudwatch:PutMetricData" in _actions(s)]
+    assert len(metrics) == 1
+    assert metrics[0]["Resource"] == "*"
+    assert metrics[0]["Condition"] == {"StringLike": {"cloudwatch:namespace": "/aws/sagemaker/*"}}
+
+
+def test_sagemaker_role_denies_dataset_deletes_but_keeps_overwrites(t):
+    denies = [
+        s for s in _statements(t) if s["Effect"] == "Deny" and _actions(s) == {"s3:DeleteObject*"}
+    ]
+    assert len(denies) == 1
+    assert "datasets/*" in str(denies[0]["Resource"])
+    # Overwrites stay allowed: the read/write grant is still in place and no Deny covers PutObject.
+    assert not any("s3:PutObject" in _actions(s) for s in _statements(t) if s["Effect"] == "Deny")
+    assert any("s3:PutObject" in _actions(s) for s in _statements(t) if s["Effect"] == "Allow")
+
+
+def test_bucket_aborts_incomplete_multipart_uploads_after_7_days(t):
+    t.has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "LifecycleConfiguration": {
+                "Rules": Match.array_with(
+                    [
+                        Match.object_like(
+                            {
+                                "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7},
+                                "Status": "Enabled",
+                            }
+                        )
+                    ]
+                )
+            }
+        },
+    )
+
+
+def test_mlflow_role_s3_limited_to_mlflow_prefix(t):
+    statements = _policy_statements_for_role(t, "MlflowRole")
+    s3_statements = [s for s in statements if any(a.startswith("s3:") for a in _actions(s))]
+    assert s3_statements, "mlflow role needs S3 access for the artifact store"
+    object_resources = []
+    for statement in s3_statements:
+        resources = statement["Resource"]
+        for res in [resources] if isinstance(resources, dict) else resources:
+            if isinstance(res, dict) and "Fn::Join" in res:
+                object_resources.append(res["Fn::Join"][1][-1])
+    assert object_resources, "expected object-level resources"
+    assert set(object_resources) == {"/mlflow/*"}
+
+
 def test_everything_tagged(t):
     taggable = [
         "AWS::S3::Bucket",

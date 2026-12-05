@@ -89,6 +89,10 @@ class QShieldStack(Stack):
                     expiration=Duration.days(180),
                     enabled=True,
                 ),
+                s3.LifecycleRule(
+                    abort_incomplete_multipart_upload_after=Duration.days(7),
+                    enabled=True,
+                ),
             ],
         )
 
@@ -136,6 +140,21 @@ class QShieldStack(Stack):
         )
         role.add_to_principal_policy(
             iam.PolicyStatement(
+                actions=["cloudwatch:PutMetricData"],
+                resources=["*"],
+                conditions={"StringLike": {"cloudwatch:namespace": "/aws/sagemaker/*"}},
+            )
+        )
+        # P2-R9: the role keeps read/write on the bucket; datasets are immutable, so deletes are denied.
+        role.add_to_principal_policy(
+            iam.PolicyStatement(
+                effect=iam.Effect.DENY,
+                actions=["s3:DeleteObject*"],
+                resources=[bucket.arn_for_objects("datasets/*")],
+            )
+        )
+        role.add_to_principal_policy(
+            iam.PolicyStatement(
                 actions=["secretsmanager:GetSecretValue"],
                 resources=[secret.ref],
             )
@@ -155,7 +174,7 @@ class QShieldStack(Stack):
             "MlflowRole",
             assumed_by=iam.ServicePrincipal("sagemaker.amazonaws.com"),
         )
-        bucket.grant_read_write(mlflow_role)
+        bucket.grant_read_write(mlflow_role, "mlflow/*")
         server = sagemaker.CfnMlflowTrackingServer(
             self,
             "MlflowServer",
