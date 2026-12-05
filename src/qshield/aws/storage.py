@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from botocore.exceptions import ClientError
@@ -24,10 +25,15 @@ OPTIONAL_NAME = "unlabeled.jsonl"
 _EXTRA_ALLOWED = {STATS_NAME, CARD_NAME, OPTIONAL_NAME}
 _VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NOT_FOUND = {"404", "NoSuchKey", "NotFound"}
+log = logging.getLogger(__name__)
 
 
 class VersionExistsError(RuntimeError):
-    """Raised when a dataset version already exists in S3. Versions are immutable."""
+    """Raised when a complete dataset version (one with stats.json) already exists in S3."""
+
+
+class InvalidVersionError(ValueError):
+    """Raised when a dataset version string is not a safe single path segment."""
 
 
 class ManifestError(RuntimeError):
@@ -48,7 +54,7 @@ def _bucket(s: AwsSettings) -> str:
 
 def _check_version(version: str) -> None:
     if not _VERSION_RE.fullmatch(version):
-        raise ValueError(f"invalid dataset version {version!r}: use letters, digits, '.', '_' or '-'")
+        raise InvalidVersionError(f"invalid dataset version {version!r}: use letters, digits, '.', '_' or '-'")
 
 
 def _client(s: AwsSettings, s3: Any) -> Any:
@@ -60,13 +66,35 @@ def _version_prefix(s: AwsSettings, version: str) -> str:
 
 
 def _safe_rel(rel: str) -> PurePosixPath:
-    """A relative POSIX path with no empty, '.' or '..' parts and no backslashes."""
+    """A relative POSIX path that cannot leave its root: no drive, anchor, backslash, empty, '.', '..' or ':' part."""
     if not rel or "\\" in rel or rel.startswith("/"):
         raise ManifestError(f"unsafe file name {rel!r}")
+    windows = PureWindowsPath(rel)
+    if windows.drive or windows.root:
+        raise ManifestError(f"unsafe file name {rel!r}")
     path = PurePosixPath(rel)
-    if any(part in ("", ".", "..") for part in path.parts):
+    if any(part in ("", ".", "..") or ":" in part for part in path.parts):
         raise ManifestError(f"unsafe file name {rel!r}")
     return path
+
+
+def _confined_target(dest: Path, rel: PurePosixPath) -> Path:
+    """``dest / rel``, refused if it resolves anywhere outside ``dest``."""
+    target = dest / rel.as_posix()
+    if not target.resolve().is_relative_to(dest.resolve()):
+        raise ManifestError(f"{rel.as_posix()} would be written outside {dest}")
+    return target
+
+
+def _plan_downloads(keys: list[str], root: str, dest: Path) -> list[tuple[str, Path]]:
+    """Validate every key under ``root`` before any download. Folder markers (keys ending in '/') are skipped."""
+    plan = []
+    for key in keys:
+        rel_text = key[len(root) :]
+        if not rel_text or rel_text.endswith("/"):
+            continue
+        plan.append((key, _confined_target(dest, _safe_rel(rel_text))))
+    return plan
 
 
 def _sha256(path: Path) -> str:
@@ -87,9 +115,17 @@ def dataset_uri(s: AwsSettings, version: str) -> str:
 
 
 def version_exists(s: AwsSettings, version: str, s3: Any = None) -> bool:
+    """True only if the version is complete, i.e. ``stats.json`` exists. Partial versions do not count."""
     _check_version(version)
-    resp = _client(s, s3).list_objects_v2(Bucket=_bucket(s), Prefix=_version_prefix(s, version), MaxKeys=1)
-    return resp.get("KeyCount", 0) > 0
+    client = _client(s, s3)
+    key = f"{_version_prefix(s, version)}{STATS_NAME}"
+    try:
+        client.head_object(Bucket=_bucket(s), Key=key)
+    except ClientError as exc:
+        if _is_not_found(exc):
+            return False
+        raise
+    return True
 
 
 def _read_manifest(local_dir: Path) -> dict[str, dict[str, Any]]:
@@ -124,6 +160,9 @@ def push_dataset(local_dir: Path, s: AwsSettings, version: str, s3: Any = None) 
 
     Every listed file is verified first. Unlisted files are refused, except the dataset card and the
     optional unlabeled corpus. ``stats.json`` is uploaded last.
+
+    Immutability applies to complete versions only (those with ``stats.json``). A version with objects but
+    no ``stats.json`` is the leftover of a failed push. That push is resumed, and its objects are overwritten.
     """
     _check_version(version)
     local_dir = Path(local_dir)
@@ -134,11 +173,20 @@ def push_dataset(local_dir: Path, s: AwsSettings, version: str, s3: Any = None) 
     if version_exists(s, version, s3):
         raise VersionExistsError(f"dataset version {version} already exists; versions are immutable")
 
+    client = _client(s, s3)
+    bucket = _bucket(s)
+    partial = _list_keys(client, bucket, _version_prefix(s, version))
+    if partial:
+        log.warning(
+            "dataset %s has %d partial object(s) and no %s: resuming the push and overwriting them",
+            version,
+            len(partial),
+            STATS_NAME,
+        )
+
     # Data files first, then the card and optional corpus, then stats.json so its presence marks completion.
     uploads = [rel for rel in _local_files(local_dir) if rel != STATS_NAME]
     uploads.append(STATS_NAME)
-    client = _client(s, s3)
-    bucket = _bucket(s)
     for rel in uploads:
         path = local_dir / rel
         key = (PurePosixPath(_version_prefix(s, version)) / rel).as_posix()
@@ -156,9 +204,8 @@ def pull_dataset(s: AwsSettings, version: str, dest: Path, s3: Any = None) -> Pa
     keys = _list_keys(client, bucket, prefix)
     if f"{prefix}{STATS_NAME}" not in keys:
         raise ManifestError(f"no complete dataset {version} in S3 (no {STATS_NAME})")
-    for key in keys:
-        rel = _safe_rel(key[len(prefix) :])
-        target = dest / rel
+    plan = _plan_downloads(keys, prefix, dest)
+    for key, target in plan:
         target.parent.mkdir(parents=True, exist_ok=True)
         client.download_file(bucket, key, str(target))
     _read_manifest(dest)
@@ -209,9 +256,7 @@ def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
     root = f"{s.raw_prefix}/"
     dest = Path(dest)
     report = SyncReport()
-    for key in _list_keys(client, bucket, root):
-        rel = _safe_rel(key[len(root) :])
-        target = dest / rel
+    for key, target in _plan_downloads(_list_keys(client, bucket, root), root, dest):
         head = client.head_object(Bucket=bucket, Key=key)
         digest = head.get("Metadata", {}).get("sha256")
         if target.is_file() and digest and _sha256(target) == digest and target.stat().st_size == head["ContentLength"]:
@@ -219,6 +264,9 @@ def pull_raw(s: AwsSettings, dest: Path, s3: Any = None) -> SyncReport:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         client.download_file(bucket, key, str(target))
+        if digest and _sha256(target) != digest:
+            target.unlink()
+            raise ManifestError(f"sha256 mismatch for {key}: downloaded body differs from object metadata")
         report.transferred.append(key)
     return report
 

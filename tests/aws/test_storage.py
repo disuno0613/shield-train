@@ -247,3 +247,127 @@ def test_cli_bad_version_is_one_error_line(monkeypatch, tmp_path):
     assert result.exit_code == 1
     assert result.output.startswith("error: invalid dataset version")
     assert len(result.output.strip().splitlines()) == 1
+
+
+def snapshot(s3) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET):
+        out.update({obj["Key"]: obj["ETag"] for obj in page.get("Contents", [])})
+    return out
+
+
+def test_repush_complete_version_leaves_objects_untouched(tmp_path, settings, aws):
+    from qshield.aws.storage import VersionExistsError, push_dataset
+
+    d = make_dataset(tmp_path / "v1")
+    push_dataset(d, settings, "v1", s3=aws)
+    before = snapshot(aws)
+
+    with pytest.raises(VersionExistsError):
+        push_dataset(d, settings, "v1", s3=aws)
+
+    assert snapshot(aws) == before
+
+
+def test_push_resumes_failed_push(tmp_path, settings, aws, caplog):
+    import logging
+
+    from qshield.aws.storage import list_datasets, push_dataset
+
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl", Body=b"partial")
+    d = make_dataset(tmp_path / "v1")
+
+    with caplog.at_level(logging.WARNING, logger="qshield.aws.storage"):
+        push_dataset(d, settings, "v1", s3=aws)
+
+    assert list_datasets(settings, s3=aws) == ["v1"]
+    assert "partial object" in caplog.text
+    body = aws.get_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl")["Body"].read()
+    assert body == (d / "train.jsonl").read_bytes()
+
+
+def test_pull_incomplete_version_raises(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, pull_dataset
+
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/train.jsonl", Body=b"partial")
+
+    with pytest.raises(ManifestError):
+        pull_dataset(settings, "v1", tmp_path / "pulled", s3=aws)
+
+
+@pytest.mark.parametrize("bad_key", ["datasets/qshield-ner/v1/../x", "datasets/qshield-ner/v1/C:/x"])
+def test_pull_dataset_refuses_escaping_keys(tmp_path, settings, aws, bad_key):
+    from qshield.aws.storage import ManifestError, pull_dataset, push_dataset
+
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1", s3=aws)
+    aws.put_object(Bucket=BUCKET, Key=bad_key, Body=b"evil")
+    assert bad_key in keys(aws)
+    dest = tmp_path / "pulled"
+
+    with pytest.raises(ManifestError):
+        pull_dataset(settings, "v1", dest, s3=aws)
+
+    assert not dest.exists()
+    assert not (tmp_path / "x").exists()
+
+
+@pytest.mark.parametrize("bad_key", ["raw/../x", "raw/C:/x"])
+def test_pull_raw_refuses_escaping_keys(tmp_path, settings, aws, bad_key):
+    from qshield.aws.storage import ManifestError, pull_raw
+
+    aws.put_object(Bucket=BUCKET, Key=bad_key, Body=b"evil")
+    assert bad_key in keys(aws)
+    dest = tmp_path / "pulled"
+
+    with pytest.raises(ManifestError):
+        pull_raw(settings, dest, s3=aws)
+
+    assert not dest.exists()
+    assert not (tmp_path / "x").exists()
+
+
+def test_pull_raw_detects_tampered_body(tmp_path, settings, aws):
+    from qshield.aws.storage import ManifestError, pull_raw, push_raw
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    original_sha = hashlib.sha256(b"alpha").hexdigest()
+    aws.put_object(Bucket=BUCKET, Key="raw/a.txt", Body=b"tampered", Metadata={"sha256": original_sha})
+    dest = tmp_path / "pulled"
+
+    with pytest.raises(ManifestError):
+        pull_raw(settings, dest, s3=aws)
+
+    assert not (dest / "a.txt").exists()
+
+
+def test_pull_raw_skips_folder_markers(tmp_path, settings, aws):
+    from qshield.aws.storage import pull_raw, push_raw
+
+    aws.put_object(Bucket=BUCKET, Key="raw/conll/", Body=b"")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "a.txt").write_text("alpha", encoding="utf-8")
+    push_raw(raw, settings, s3=aws)
+    dest = tmp_path / "pulled"
+
+    report = pull_raw(settings, dest, s3=aws)
+
+    assert report.transferred == ["raw/a.txt"]
+    assert (dest / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert not (dest / "conll").exists()
+
+
+def test_pull_dataset_skips_folder_markers(tmp_path, settings, aws):
+    from qshield.aws.storage import pull_dataset, push_dataset
+
+    push_dataset(make_dataset(tmp_path / "v1"), settings, "v1", s3=aws)
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/", Body=b"")
+    aws.put_object(Bucket=BUCKET, Key="datasets/qshield-ner/v1/sub/", Body=b"")
+
+    dest = pull_dataset(settings, "v1", tmp_path / "pulled", s3=aws)
+
+    assert (dest / "train.jsonl").is_file()
+    assert not (dest / "sub").exists()

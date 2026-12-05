@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
+    InvalidVersionError,
     ManifestError,
     VersionExistsError,
     list_datasets,
@@ -44,7 +45,7 @@ _CLI_ERRORS = (
     SettingsError,
     ClientError,
     BotoCoreError,
-    ValueError,
+    InvalidVersionError,
 )
 
 
