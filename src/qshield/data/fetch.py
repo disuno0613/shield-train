@@ -17,6 +17,7 @@ never executed. No HF loading scripts are used.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import shutil
 import urllib.request
@@ -35,7 +36,11 @@ _SPLITS = ("train", "validation", "test")
 @dataclass
 class SourceSpec:
     """Where a source lives. An empty ``allow_patterns`` means the Hub repo has no raw
-    files and ``fallback_url`` (a GitHub release asset) is downloaded instead."""
+    files and ``fallback_url`` (a GitHub release asset) is downloaded instead.
+
+    ``sha256`` pins downloaded files: keys are paths relative to the staging directory, values
+    are the expected hex digests. Each one is checked after download, and a mismatch raises
+    ``ValueError``. An empty dict means no pin."""
 
     repo_id: str
     repo_type: str = "dataset"
@@ -43,6 +48,7 @@ class SourceSpec:
     allow_patterns: list[str] = field(default_factory=list)
     gated: bool = False
     fallback_url: str | None = None
+    sha256: dict[str, str] = field(default_factory=dict)
 
 
 SOURCES: dict[str, SourceSpec] = {
@@ -60,6 +66,11 @@ SOURCES: dict[str, SourceSpec] = {
         repo_id="RCC-MSU/collection3",
         revision="main",
         allow_patterns=["data/*.txt.gz"],
+        sha256={
+            "data/train.txt.gz": "864f3286fe014d15df7932e47e28a1c866c9e772f9acedcbd87b3f26fda10484",
+            "data/valid.txt.gz": "f0a59b427ea8d37745975b3ee3c1e5a3a4535125f62cd1fdc04c3f99d9e2695f",
+            "data/test.txt.gz": "b9f53319ee71b7e8e1be03804dc2632cb81dba9c3e9cf0206e09ba5bde36fd76",
+        },
     ),
     "kaznerd": SourceSpec(
         repo_id="issai/kaznerd",
@@ -74,6 +85,7 @@ SOURCES: dict[str, SourceSpec] = {
         revision="main",
         allow_patterns=[],
         fallback_url="https://github.com/nerel-ds/NEREL/releases/download/1.1/NEREL-v1.1.zip",
+        sha256={"NEREL-v1.1.zip": "8760f9fb11d1cf4f18bdd479898ae40cf049cce7d44d7d652994e775df92aef8"},
     ),
 }
 
@@ -104,8 +116,23 @@ def fetch(source: str, raw_root: Path, token: str | None) -> Path:
         assert spec.fallback_url is not None
         _download_url(spec.fallback_url, staging)
 
+    _verify_sha256(source, staging, spec.sha256)
     _NORMALIZERS[source](staging, out_dir)
     return out_dir
+
+
+def _verify_sha256(source: str, staging: Path, expected: dict[str, str]) -> None:
+    """Raise ``ValueError`` if a pinned file under ``staging`` does not have its expected digest."""
+    for rel_path, digest in expected.items():
+        path = staging / rel_path
+        actual = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                actual.update(chunk)
+        if actual.hexdigest() != digest:
+            raise ValueError(
+                f"{source}: sha256 mismatch for {rel_path}: expected {digest}, got {actual.hexdigest()}"
+            )
 
 
 def _download_url(url: str, dest_dir: Path) -> Path:

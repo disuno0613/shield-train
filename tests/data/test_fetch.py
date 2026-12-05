@@ -3,7 +3,9 @@ download and the GitHub download are monkeypatched and write tiny synthetic file
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
+import hashlib
 import json
 import re
 import zipfile
@@ -44,8 +46,13 @@ def _write_fewnerd_parquet(path: Path) -> None:
 
 
 def _gz(path: Path, text: str) -> None:
-    with gzip.open(path, "wt", encoding="utf-8") as f:
-        f.write(text)
+    # mtime=0 keeps the bytes deterministic, so a pinned digest can be computed from a probe build.
+    with gzip.GzipFile(path, "wb", mtime=0) as f:
+        f.write(text.encode("utf-8"))
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class FakeSnapshot:
@@ -93,11 +100,21 @@ def test_sources_pin_repo_revision_and_patterns():
         allow_patterns=["supervised/*/*.parquet"],
     )
     assert SOURCES["collection3"] == SourceSpec(
-        repo_id="RCC-MSU/collection3", revision="main", allow_patterns=["data/*.txt.gz"]
+        repo_id="RCC-MSU/collection3",
+        revision="main",
+        allow_patterns=["data/*.txt.gz"],
+        sha256={
+            "data/train.txt.gz": "864f3286fe014d15df7932e47e28a1c866c9e772f9acedcbd87b3f26fda10484",
+            "data/valid.txt.gz": "f0a59b427ea8d37745975b3ee3c1e5a3a4535125f62cd1fdc04c3f99d9e2695f",
+            "data/test.txt.gz": "b9f53319ee71b7e8e1be03804dc2632cb81dba9c3e9cf0206e09ba5bde36fd76",
+        },
     )
     assert SOURCES["kaznerd"].gated is True
     assert SOURCES["kaznerd"].fallback_url == "https://github.com/IS2AI/KazNERD"
     assert SOURCES["nerel"].fallback_url.startswith("https://github.com/nerel-ds/NEREL/")
+    assert SOURCES["nerel"].sha256 == {
+        "NEREL-v1.1.zip": "8760f9fb11d1cf4f18bdd479898ae40cf049cce7d44d7d652994e775df92aef8",
+    }
 
 
 @pytest.mark.parametrize(
@@ -105,6 +122,8 @@ def test_sources_pin_repo_revision_and_patterns():
     [("conll2003", _build_conll), ("fewnerd", _build_fewnerd), ("collection3", _build_collection3)],
 )
 def test_fetch_calls_snapshot_download_with_spec(monkeypatch, tmp_path, source, build):
+    if source == "collection3":
+        _pin_collection3(monkeypatch, tmp_path / "pin")
     snap = FakeSnapshot(build)
     monkeypatch.setattr(fetch_mod, "snapshot_download", snap)
     raw_root = tmp_path / "raw"
@@ -139,6 +158,7 @@ def test_conll_and_fewnerd_normalise_into_loader_layout(monkeypatch, tmp_path):
 
 
 def test_collection3_drops_docstart_and_maps_split_names(monkeypatch, tmp_path):
+    _pin_collection3(monkeypatch, tmp_path / "pin")
     monkeypatch.setattr(fetch_mod, "snapshot_download", FakeSnapshot(_build_collection3))
     out = fetch("collection3", tmp_path, token=None)
 
@@ -197,6 +217,30 @@ def _nerel_zip(path: Path, members: dict[str, str]) -> None:
             zf.writestr(name, body)
 
 
+def _nerel_bytes(tmp_path: Path, members: dict[str, str]) -> bytes:
+    path = tmp_path / "built" / "NEREL-v1.1.zip"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _nerel_zip(path, members)
+    return path.read_bytes()
+
+
+def _fake_nerel_download(data: bytes, seen: list[str] | None = None):
+    def fake_download(url: str, dest_dir: Path) -> Path:
+        if seen is not None:
+            seen.append(url)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / "NEREL-v1.1.zip"
+        target.write_bytes(data)
+        return target
+
+    return fake_download
+
+
+def _pin_nerel(monkeypatch, data: bytes) -> None:
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setitem(SOURCES, "nerel", dataclasses.replace(SOURCES["nerel"], sha256={"NEREL-v1.1.zip": digest}))
+
+
 def test_nerel_extracts_only_txt_and_ann_from_github_zip(monkeypatch, tmp_path):
     members = {
         "train/": "",
@@ -207,15 +251,9 @@ def test_nerel_extracts_only_txt_and_ann_from_github_zip(monkeypatch, tmp_path):
         "test/README.md": "ignored",
     }
     seen: list[str] = []
-
-    def fake_download(url: str, dest_dir: Path) -> Path:
-        seen.append(url)
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        target = dest_dir / "NEREL-v1.1.zip"
-        _nerel_zip(target, members)
-        return target
-
-    monkeypatch.setattr(fetch_mod, "_download_url", fake_download)
+    data = _nerel_bytes(tmp_path, members)
+    _pin_nerel(monkeypatch, data)
+    monkeypatch.setattr(fetch_mod, "_download_url", _fake_nerel_download(data, seen))
     out = fetch("nerel", tmp_path, token=None)
 
     assert seen == [SOURCES["nerel"].fallback_url]
@@ -226,13 +264,46 @@ def test_nerel_extracts_only_txt_and_ann_from_github_zip(monkeypatch, tmp_path):
 
 
 def test_nerel_rejects_path_traversal(monkeypatch, tmp_path):
-    def fake_download(url: str, dest_dir: Path) -> Path:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        target = dest_dir / "NEREL-v1.1.zip"
-        _nerel_zip(target, {"train/../../evil.txt": "x"})
-        return target
-
-    monkeypatch.setattr(fetch_mod, "_download_url", fake_download)
+    data = _nerel_bytes(tmp_path, {"train/../../evil.txt": "x"})
+    _pin_nerel(monkeypatch, data)
+    monkeypatch.setattr(fetch_mod, "_download_url", _fake_nerel_download(data))
     with pytest.raises(ValueError, match="unsafe path"):
         fetch("nerel", tmp_path, token=None)
     assert not (tmp_path / "evil.txt").exists()
+
+
+def test_nerel_download_with_wrong_sha256_raises(monkeypatch, tmp_path):
+    data = _nerel_bytes(tmp_path, {"train/001.txt": "Иван.", "train/001.ann": ""})
+    wrong = dataclasses.replace(SOURCES["nerel"], sha256={"NEREL-v1.1.zip": "0" * 64})
+    monkeypatch.setitem(SOURCES, "nerel", wrong)
+    monkeypatch.setattr(fetch_mod, "_download_url", _fake_nerel_download(data))
+
+    with pytest.raises(ValueError, match="nerel: sha256 mismatch for NEREL-v1.1.zip"):
+        fetch("nerel", tmp_path / "raw", token=None)
+    assert not (tmp_path / "raw" / "nerel").exists()
+
+
+def test_collection3_download_with_wrong_sha256_raises(monkeypatch, tmp_path):
+    # The built files do not match the digests pinned in SOURCES["collection3"].
+    monkeypatch.setattr(fetch_mod, "snapshot_download", FakeSnapshot(_build_collection3))
+
+    with pytest.raises(ValueError, match="collection3: sha256 mismatch for data/"):
+        fetch("collection3", tmp_path, token=None)
+    assert not (tmp_path / "collection3").exists()
+
+
+def _pin_collection3(monkeypatch, tmp_path: Path) -> None:
+    """Pin SOURCES["collection3"] to the digests of the fake archives, for tests that run the whole fetch."""
+    probe = tmp_path / "probe"
+    _build_collection3(probe)
+    names = ("train.txt.gz", "valid.txt.gz", "test.txt.gz")
+    pins = {f"data/{name}": _sha256(probe / "data" / name) for name in names}
+    monkeypatch.setitem(SOURCES, "collection3", dataclasses.replace(SOURCES["collection3"], sha256=pins))
+
+
+def test_collection3_download_with_matching_sha256_is_accepted(monkeypatch, tmp_path):
+    _pin_collection3(monkeypatch, tmp_path)
+    monkeypatch.setattr(fetch_mod, "snapshot_download", FakeSnapshot(_build_collection3))
+
+    out = fetch("collection3", tmp_path / "raw", token=None)
+    assert (out / "train.txt").exists()
