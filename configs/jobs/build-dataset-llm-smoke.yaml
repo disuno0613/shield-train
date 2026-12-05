@@ -8,7 +8,7 @@ instance_type: ml.m5.xlarge
 volume_gb: 50
 max_runtime_s: 3600
 inputs:
-  cache: cache
+  cache-seed: cache
 outputs:
   dataset: dataset
   cache: cache
@@ -24,4 +24,4 @@ command:
   - --llm-cache
   - "{output:cache}"
   - --llm-cache-seed
-  - "{input:cache}"
+  - "{input:cache-seed}"

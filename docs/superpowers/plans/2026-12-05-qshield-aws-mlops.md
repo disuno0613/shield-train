@@ -554,15 +554,15 @@ Job definitions (exact values):
 
 - **`build-dataset.yaml`:**
   - `kind: processing`, `image: cpu`, `instance_type: ml.m5.xlarge`, `volume_gb: 50`, `max_runtime_s: 86400`;
-  - `inputs: {raw: raw, cache: cache}`;
+  - `inputs: {raw: raw, cache-seed: cache}` (the input name `cache-seed` differs from the output name `cache`: SageMaker rejects a name used as both);
   - `outputs: {dataset: dataset, cache: cache}`, `continuous_outputs: [cache]`;
-  - `command: [build-dataset, configs/dataset/default.yaml, --version, v1, --raw-root, "{input:raw}", --out-root, "{output:dataset}", --llm-cache, "{output:cache}", --llm-cache-seed, "{input:cache}"]`;
+  - `command: [build-dataset, configs/dataset/default.yaml, --version, v1, --raw-root, "{input:raw}", --out-root, "{output:dataset}", --llm-cache, "{output:cache}", --llm-cache-seed, "{input:cache-seed}"]`;
   - `dataset_version: v1`.
   - `JobSpec.load` rejects a spec whose `--version` argument differs from `dataset_version`.
   - `--llm-cache-seed` maps to `CachingClient(seed_dir=…)` from Task 4. Task 6 adds the option.
 - **`build-dataset-smoke.yaml`:** the same, but with `configs/dataset/smoke.yaml`, `--version smoke-1`, no `raw` input
   (it uses the fixtures in the image), no cache, `max_runtime_s: 1800`, `dataset_version: smoke-1`, and `--no-llm`.
-- **`build-unlabeled.yaml`:** `ml.m5.xlarge`, input `dataset:v1`, output `s3://<bucket>/datasets/qshield-ner/v1-unlabeled/`.
+- **`build-unlabeled.yaml`:** `ml.m5.xlarge`, input `source-dataset: dataset:v1` (not `dataset`, which is the output name), output `s3://<bucket>/datasets/qshield-ner/v1-unlabeled/`.
 
 `docs/runbook-aws.md` lists the exact commands, in order:
 1. `aws sso login` / profile check (`aws sts get-caller-identity`).

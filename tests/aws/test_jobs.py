@@ -796,6 +796,23 @@ def test_load_valid_yaml(tmp_path):
     assert spec.env == {}
 
 
+def test_name_used_as_both_input_and_output_is_rejected(tmp_path):
+    data = {
+        "name": "build-dataset",
+        "kind": "processing",
+        "image": "cpu",
+        "instance_type": INSTANCE,
+        "max_runtime_s": 7200,
+        "command": ["build-dataset", "--seed", "{input:cache}", "--cache", "{output:cache}"],
+        "inputs": {"cache": "cache"},
+        "outputs": {"cache": "cache"},
+    }
+
+    with pytest.raises(JobSpecError, match="globally unique.*'cache'") as info:
+        JobSpec.load(write_spec(tmp_path, data))
+    assert "ValidationException" in str(info.value)
+
+
 @pytest.mark.parametrize(
     "overrides, message",
     [

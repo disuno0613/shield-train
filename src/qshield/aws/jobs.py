@@ -143,6 +143,13 @@ def _validate(spec: JobSpec, where: str) -> None:
 
     _check_named_aliases(spec.inputs, "input", where, output=False)
     _check_named_aliases(spec.outputs, "output", where, output=True)
+    shared = sorted(set(spec.inputs) & set(spec.outputs))
+    if shared:
+        fail(
+            f"input and output names must be globally unique, but {shared} are used as both an input and an output "
+            "(SageMaker rejects this with ValidationException: Input and Output names must be globally unique); "
+            "rename one side"
+        )
     if spec.kind == "training" and spec.outputs:
         fail("outputs are only supported for processing jobs; training writes {model} and {checkpoints}")
 

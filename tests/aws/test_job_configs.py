@@ -41,6 +41,13 @@ def test_all_job_configs_load():
         JobSpec.load(path)
 
 
+@pytest.mark.parametrize("path", sorted(JOBS.glob("*.yaml")), ids=lambda p: p.name)
+def test_no_job_config_reuses_a_name_for_input_and_output(path):
+    """SageMaker rejects a job whose input and output names collide, so every config must keep them apart."""
+    spec = JobSpec.load(path)
+    assert set(spec.inputs).isdisjoint(spec.outputs), f"{path.name}: {sorted(set(spec.inputs) & set(spec.outputs))}"
+
+
 def test_build_dataset_request_resolves(s):
     spec = JobSpec.load(JOBS / "build-dataset.yaml")
     request = build_request(spec, s, IMAGE, NOW)
@@ -68,7 +75,7 @@ def test_build_dataset_smoke_has_no_inputs_or_cache(s):
 
 def test_build_dataset_llm_smoke_round_trips_the_cache(s):
     spec = JobSpec.load(JOBS / "build-dataset-llm-smoke.yaml")
-    assert spec.inputs == {"cache": "cache"}
+    assert spec.inputs == {"cache-seed": "cache"}
     assert set(spec.outputs) == {"dataset", "cache"}
     assert spec.continuous_outputs == ["cache"]
     assert spec.dataset_version == "smoke-llm-1"
@@ -78,13 +85,14 @@ def test_build_dataset_llm_smoke_round_trips_the_cache(s):
     command = resolve_command(spec, s)
     assert command[command.index("--version") + 1] == "smoke-llm-1"
     assert command[command.index("--llm-cache") + 1] == "/opt/ml/processing/output/cache"
-    assert command[command.index("--llm-cache-seed") + 1] == "/opt/ml/processing/input/cache"
+    assert command[command.index("--llm-cache-seed") + 1] == "/opt/ml/processing/input/cache-seed"
 
     request = build_request(spec, s, IMAGE, NOW)
     outputs = {o["OutputName"]: o["S3Output"] for o in request["ProcessingOutputConfig"]["Outputs"]}
     assert outputs["cache"]["S3UploadMode"] == "Continuous"
     assert outputs["dataset"]["S3UploadMode"] == "EndOfJob"
     assert outputs["dataset"]["S3Uri"] == "s3://qs-test-bucket/datasets/qshield-ner/"
+    assert request["ProcessingInputs"][0]["InputName"] == "cache-seed"
     assert request["ProcessingInputs"][0]["S3Input"]["S3Uri"] == "s3://qs-test-bucket/cache/llm/"
 
 
@@ -99,12 +107,16 @@ def test_llm_smoke_config_is_small_and_uses_the_configured_model():
 def test_build_unlabeled_reads_dataset_and_writes_unlabeled_version(s):
     spec = JobSpec.load(JOBS / "build-unlabeled.yaml")
     assert spec.kind == "processing"
-    assert spec.inputs == {"dataset": "dataset:v1"}
+    assert spec.inputs == {"source-dataset": "dataset:v1"}
     assert spec.outputs == {"dataset": "dataset"}
     assert spec.dataset_version == "v1-unlabeled"
     assert "--dataset-dir" in spec.command
     assert resolve_command(spec, s)[-1] == "v1-unlabeled"
+    assert resolve_command(spec, s)[resolve_command(spec, s).index("--dataset-dir") + 1] == (
+        "/opt/ml/processing/input/source-dataset"
+    )
     request = build_request(spec, s, IMAGE, NOW)
+    assert request["ProcessingInputs"][0]["InputName"] == "source-dataset"
     assert request["ProcessingInputs"][0]["S3Input"]["S3Uri"] == "s3://qs-test-bucket/datasets/qshield-ner/v1/"
     assert request["ProcessingOutputConfig"]["Outputs"][0]["S3Output"]["S3Uri"] == (
         "s3://qs-test-bucket/datasets/qshield-ner/"

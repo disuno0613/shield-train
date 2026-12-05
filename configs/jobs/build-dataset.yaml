@@ -8,7 +8,7 @@ volume_gb: 50
 max_runtime_s: 86400
 inputs:
   raw: raw
-  cache: cache
+  cache-seed: cache
 outputs:
   dataset: dataset
   cache: cache
@@ -26,4 +26,4 @@ command:
   - --llm-cache
   - "{output:cache}"
   - --llm-cache-seed
-  - "{input:cache}"
+  - "{input:cache-seed}"

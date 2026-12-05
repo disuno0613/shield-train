@@ -7,7 +7,7 @@ instance_type: ml.m5.xlarge
 volume_gb: 50
 max_runtime_s: 7200
 inputs:
-  dataset: dataset:v1
+  source-dataset: dataset:v1
 outputs:
   dataset: dataset
 dataset_version: v1-unlabeled
@@ -15,7 +15,7 @@ command:
   - build-unlabeled
   - configs/dataset/default.yaml
   - --dataset-dir
-  - "{input:dataset}"
+  - "{input:source-dataset}"
   - --out-root
   - "{output:dataset}"
   - --version
