@@ -120,8 +120,8 @@ def test_job_spec_for_hf():
 
 
 def test_job_spec_for_crfsuite_uses_cpu_image():
-    cfg = make_cfg(name="crf-round1", family="crfsuite", types=("ml.c7i.4xlarge",), spot=False)
-    spec = job_spec_for(cfg, "configs/experiments/round1/crf.yaml", "ml.c7i.4xlarge")
+    cfg = make_cfg(name="crf-round1", family="crfsuite", types=("ml.c7i.8xlarge",), spot=False)
+    spec = job_spec_for(cfg, "configs/experiments/round1/crf.yaml", "ml.c7i.8xlarge")
 
     assert spec.image == "cpu"
     assert spec.spot is False

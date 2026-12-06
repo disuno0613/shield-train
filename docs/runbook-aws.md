@@ -304,12 +304,13 @@ Every job runs in SageMaker. Nothing is trained or benched on this machine.
 |---|---|
 | Training `ml.g6.xlarge` spot | about $1.0 per hour, about a third of on-demand |
 | Training quota, GPU (`ml.g6.xlarge`, `ml.g5.xlarge`, `ml.g6e.xlarge`) | one instance each, on-demand and spot |
-| Training quota, CPU (`ml.c7i.4xlarge`), on-demand only | 4 |
+| Training quota, CPU (`ml.c7i.4xlarge`), on-demand and spot | 4 each |
+| Training quota, CPU (`ml.c7i.8xlarge`), `crf` config, on-demand and spot | 2 each |
 | Processing quota, bench (`ml.c7i.2xlarge`) | 2 |
 | MLflow Small | $0.886 per hour while it runs: start it before, stop it after |
 
-The CPU configs (`crf`, `perceptron`) set `job.spot: false`, because the verified CPU quota is on-demand only. The GPU
-configs are spot.
+The CPU configs (`crf`, `perceptron`) set `job.spot: false` for round 1. The GPU configs are spot. The `crf` config runs on
+`ml.c7i.8xlarge` (64 GiB, for the 9 parallel fits); `perceptron` stays on `ml.c7i.4xlarge`.
 
 `qshield sweep` reads the quotas and the training jobs that are `InProgress` or `Stopping` when it starts, then plans
 the slots from them. It does not reserve quota. A job that another user starts between two polls can take a slot, and
@@ -397,6 +398,28 @@ follows different settings.
 
 The resumed job writes its checkpoints back into `runs/<failed job>/checkpoints/`, so it overwrites that job's last
 checkpoint. The failed job's own run is not kept separately. Copy that prefix first if you need the original state.
+
+### CRF checkpoints and resume
+
+The `crf` config checkpoints every grid fit. Each finished fit writes `checkpoints/grid/c1=<c1>_c2=<c2>/` (the model and
+`result.json`, which is written last and marks the fit as complete). The grid summary goes to `grid/best.json`, and the
+final refit to `checkpoints/refit/`. The job prints one line per fit (`[crf] fit 3/9 c1=... dev_f1=... iters=...`) and
+one line when the refit starts and finishes, both in the CloudWatch log for the job.
+
+A result is reused only when its c1, c2, `max_iterations` and seed match the config, so a changed config refits.
+To resume a failed CRF job, relaunch from its checkpoints with the same config and flags as the failed job:
+
+```
+qshield launch-experiment configs/experiments/round1/crf.yaml --resume-from <failed job> --wait --allow-dirty
+```
+
+Finished grid fits and a finished refit are skipped; only the missing fits run.
+
+`model.n_jobs` (default 1) fits the grid points in parallel worker processes. The `crf` config sets 9, the whole 3x3 grid
+in one wave, on `ml.c7i.8xlarge` (64 GiB). Each fit holds the whole train-split feature matrix (about 7 GiB), so peak
+memory grows with `n_jobs`; lower `n_jobs` before moving to a smaller instance. The
+selected pair is the same for any `n_jobs`: ties on dev F1 go to the earlier grid point. `perceptron` has no grid and
+does not use `n_jobs`.
 
 ### Notes
 

@@ -11,9 +11,13 @@ model:
   c1_grid: [0.05, 0.1, 0.25]
   c2_grid: [0.01, 0.05, 0.1]
   max_iterations: 200
+  # Grid points fitted in parallel worker processes: 9 fits, so n_jobs 9 runs the whole 3x3 grid in one wave. Each
+  # fit holds the feature matrix of the whole train split in its own process (about 7 GiB per worker).
+  n_jobs: 9
   resources_dir: resources
 train: {}
 job:
-  instance_types: [ml.c7i.4xlarge]
-  # The verified CPU quota is on-demand only: no spot quota for ml.c7i.4xlarge training.
+  # ml.c7i.8xlarge: 32 vCPUs and 64 GiB RAM, enough for 9 workers. Verified quota: 2 on-demand and 2 spot.
+  instance_types: [ml.c7i.8xlarge]
+  # Spot stays off for this run; the on-demand quota is what the launch uses.
   spot: false

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import random
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -324,6 +326,28 @@ def aws_check(
         raise typer.Exit(1)
 
 
+_LOG_HANDLER_MARK = "_qshield_cli_handler"
+
+
+def _configure_logging() -> None:
+    """Send the ``qshield`` loggers to the current stdout at ``QSHIELD_LOG_LEVEL`` (default INFO).
+
+    Attached to the ``qshield`` logger, not the root, so third-party INFO logs stay quiet and a pytest root handler is
+    not doubled. Idempotent: a repeated call replaces the handler rather than adding one, and the handler binds to the
+    stdout in force at the time of the call (CliRunner swaps stdout per invocation).
+    """
+    logger = logging.getLogger("qshield")
+    for handler in list(logger.handlers):
+        if getattr(handler, _LOG_HANDLER_MARK, False):
+            logger.removeHandler(handler)
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    setattr(handler, _LOG_HANDLER_MARK, True)
+    logger.addHandler(handler)
+    level = getattr(logging, os.environ.get("QSHIELD_LOG_LEVEL", "INFO").strip().upper(), logging.INFO)
+    logger.setLevel(level if isinstance(level, int) else logging.INFO)
+
+
 @app.command("train")
 def train_cmd(
     config: Path,
@@ -340,6 +364,7 @@ def train_cmd(
     ),
 ) -> None:
     """Train the experiment described by CONFIG and write its model directory."""
+    _configure_logging()
     try:
         run_training(
             config,
