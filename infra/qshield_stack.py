@@ -35,6 +35,8 @@ BEDROCK_RESOURCES = [
     f"arn:aws:bedrock:*:{Aws.ACCOUNT_ID}:inference-profile/global.amazon.ergo-*",
     "arn:aws:bedrock:::foundation-model/amazon.ergo-*",
     "arn:aws:bedrock:*::foundation-model/amazon.ergo-*",
+    # Z.ai GLM on-demand in the stack's own region (no cross-region profile).
+    f"arn:aws:bedrock:{Aws.REGION}::foundation-model/zai.glm-*",
 ]
 
 

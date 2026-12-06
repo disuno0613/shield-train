@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import random
 import re
 import threading
@@ -50,6 +51,9 @@ _POSITIVE_KINDS = (
 
 _CONTRACT_KEYWORD = {"kk": "келісімшарт", "ru": "договор", "en": "contract"}
 
+logger = logging.getLogger(__name__)
+_SAMPLE_CHARS = 300
+
 
 class LLMClient(Protocol):
     def complete(self, system: str, user: str) -> str: ...
@@ -76,6 +80,8 @@ class GenerateStats:
     llm_errors: int = 0
     # Count per error code of the calls that raised: a ClientError's code, else the exception class name.
     llm_error_codes: dict[str, int] = field(default_factory=dict)
+    # The first message seen for each error code, truncated to 300 characters.
+    llm_error_samples: dict[str, str] = field(default_factory=dict)
 
 
 # Auth failures will fail every later call too, so they stop the run at once instead of being counted.
@@ -211,10 +217,17 @@ def _error_code(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _error_detail(stats: GenerateStats) -> str:
+    """The error codes with their counts, then each code's first sample message."""
+    codes = json.dumps(dict(sorted(stats.llm_error_codes.items())))
+    samples = "; ".join(f"{code}: {sample}" for code, sample in sorted(stats.llm_error_samples.items()))
+    return f"errors: {codes}; samples: {samples}"
+
+
 def _check_error_rate(stats: GenerateStats, processed: int, max_error_rate: float, min_calls: int) -> None:
     if processed >= min_calls and stats.llm_errors / processed > max_error_rate:
         raise RuntimeError(
-            f"LLM error rate {stats.llm_errors}/{processed} exceeds {max_error_rate:.2%}; "
+            f"LLM error rate {stats.llm_errors}/{processed} exceeds {max_error_rate:.2%}; {_error_detail(stats)}; "
             "the build is stopped so a broken endpoint does not produce a biased dataset"
         )
 
@@ -223,8 +236,7 @@ def _check_not_all_failed(stats: GenerateStats, processed: int) -> None:
     """End-of-run check, whatever the run size: if every call failed, the run must not return silently."""
     if processed >= 1 and stats.llm_errors == processed:
         raise RuntimeError(
-            f"all {processed} LLM calls failed (error codes: {dict(sorted(stats.llm_error_codes.items()))}); "
-            "no LLM rows were produced"
+            f"all {processed} LLM calls failed; {_error_detail(stats)}; no LLM rows were produced"
         )
 
 
@@ -244,6 +256,10 @@ def _generate(
             stats.llm_errors += 1
             code = _error_code(reply)
             stats.llm_error_codes[code] = stats.llm_error_codes.get(code, 0) + 1
+            if code not in stats.llm_error_samples:
+                sample = str(reply)[:_SAMPLE_CHARS]
+                stats.llm_error_samples[code] = sample
+                logger.warning("LLM error %s: %s", code, sample)
             _check_error_rate(stats, index + 1, max_error_rate, min_calls_for_rate)
             continue
         text = _parse_text(reply)

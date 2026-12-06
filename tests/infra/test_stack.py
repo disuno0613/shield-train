@@ -170,6 +170,7 @@ def test_role_bedrock_allows_global_ergo_profile(t):
     assert "arn:aws:bedrock:*:" in resources
     assert "arn:aws:bedrock:::foundation-model/amazon.ergo-*" in resources
     assert "arn:aws:bedrock:*::foundation-model/amazon.ergo-*" in resources
+    assert "::foundation-model/zai.glm-*" in resources
     assert "'*'" not in resources
 
 

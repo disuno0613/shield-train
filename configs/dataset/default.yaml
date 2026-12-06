@@ -15,8 +15,8 @@ synthetic:
   negatives: 40000
 llm:
   enabled: true
-  # Global inference profile, verified ACTIVE 2026-12-05. Temperature is not supported, so none is sent.
-  model_id: global.amazon.ergo-1.0
+  # In-region on-demand model, verified ACTIVE in eu-central-1 2026-12-05. Ergo (global) was throttled at 32 calls.
+  model_id: zai.glm-4.7-flash
   region: eu-central-1
   max_tokens: 4096  # reasoning tokens count against this; a cut-off reply is dropped as bad JSON
   n_train: 25000
@@ -25,7 +25,7 @@ llm:
   train_topics: [banking, telecom, HR and recruitment, real estate, government services, healthcare, logistics, retail orders, education, legal contracts, insurance, tax]
   test_styles: [forum post, SMS-style note, meeting minutes, job application cover note]
   test_topics: [travel bookings, utilities, car rental, library services, municipal permits]
-  concurrency: 32
+  concurrency: 8
   cache_dir: data/cache/llm
   max_error_rate: 0.02
   min_calls_for_rate: 500

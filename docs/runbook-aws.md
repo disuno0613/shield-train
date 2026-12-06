@@ -116,11 +116,12 @@ aws secretsmanager put-secret-value --region eu-central-1 --secret-id qshield/hf
 
 ### 5. Check Bedrock model access
 
-Request Bedrock model access in the console. Then confirm the global inference profile for Amazon Ergo is listed
-and `ACTIVE`. The expected id is `global.amazon.ergo-1.0`, already set in `configs/dataset/default.yaml`:
+Request Bedrock model access in the console. Then confirm Z.ai GLM 4.7 Flash is listed and `ACTIVE` in the region.
+The expected id is `zai.glm-4.7-flash` (on-demand, in-region), already set in `configs/dataset/default.yaml`. Amazon
+Ergo (`global.amazon.ergo-1.0`) stays allowed in IAM but throttled the full build at 32 parallel calls:
 
 ```
-aws bedrock list-inference-profiles --region eu-central-1 --query "inferenceProfileSummaries[?contains(inferenceProfileId,'ergo')].inferenceProfileId"
+aws bedrock list-foundation-models --region eu-central-1 --query "modelSummaries[?modelId=='zai.glm-4.7-flash'].[modelId,modelLifecycle.status]"
 ```
 
 A global profile may route requests to any commercial AWS region, outside the EU. This is acceptable because the

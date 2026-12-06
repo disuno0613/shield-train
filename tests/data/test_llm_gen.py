@@ -385,6 +385,34 @@ def test_generate_counts_error_codes():
     assert generate.stats.llm_error_codes == {"ValidationException": 2, "RuntimeError": 1}
 
 
+def test_error_abort_message_names_codes_and_samples():
+    specs = _parallel_specs(10)
+    with pytest.raises(RuntimeError) as excinfo:
+        list(generate(_Boom(), specs, random.Random(0), min_calls_for_rate=5))
+    message = str(excinfo.value)
+    assert "RuntimeError" in message and "boom" in message
+    assert 'errors: {"RuntimeError": 5}' in message
+
+
+class _Boom:
+    def complete(self, system, user):
+        raise RuntimeError("boom")
+
+
+def test_error_samples_hold_one_entry_per_code():
+    specs = _parallel_specs(40)
+    failures = {
+        specs[3].values[0][1]: ClientError({"Error": {"Code": "ValidationException", "Message": "bad input"}}, "Converse"),
+        specs[5].values[0][1]: ClientError({"Error": {"Code": "ValidationException", "Message": "other input"}}, "Converse"),
+        specs[7].values[0][1]: RuntimeError("socket reset"),
+    }
+    list(generate(_CodedFailures(failures), specs, random.Random(0)))
+    samples = generate.stats.llm_error_samples
+    assert set(samples) == {"ValidationException", "RuntimeError"}
+    assert samples["ValidationException"].endswith("bad input") and "other input" not in samples["ValidationException"]
+    assert samples["RuntimeError"] == "socket reset"
+
+
 def test_llm_error_codes_reach_stats_json(tmp_path):
     import dataclasses
 

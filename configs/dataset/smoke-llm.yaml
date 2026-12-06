@@ -1,4 +1,4 @@
-# LLM smoke build: smoke.yaml with the Bedrock step on. 16 calls (12 train, 4 test) to global.amazon.ergo-1.0.
+# LLM smoke build: smoke.yaml with the Bedrock step on. 16 calls (12 train, 4 test) to zai.glm-4.7-flash.
 # Cost depends on Amazon Ergo pricing: estimate it from the llm_input_tokens and llm_output_tokens in stats.json.
 # Its job is to prove the Bedrock IAM, the cache round trip (seed in, continuous out) and the error accounting.
 version: smoke-llm
@@ -17,8 +17,8 @@ synthetic:
   negatives: 20
 llm:
   enabled: true
-  # Global inference profile, verified ACTIVE 2026-12-05, as in default.yaml. Temperature is not supported.
-  model_id: global.amazon.ergo-1.0
+  # Same model as default.yaml.
+  model_id: zai.glm-4.7-flash
   region: eu-central-1
   max_tokens: 4096  # reasoning tokens count against this, as in default.yaml
   n_train: 12
