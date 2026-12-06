@@ -315,7 +315,7 @@ def train_cmd(
     """Train the experiment described by CONFIG and write its model directory."""
     try:
         run_training(config, data, out, checkpoints, settings=_optional_settings())
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, *_CLI_ERRORS) as exc:
         _fail(exc)
     typer.echo(f"wrote {out}")
 
@@ -328,7 +328,7 @@ def eval_regression(
     """Run the regression cases against MODEL_DIR. Exits 1 when any case fails."""
     try:
         failures = run_regression(load_predictor(model_dir), load_cases(cases))
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, *_CLI_ERRORS) as exc:
         _fail(exc)
     for failure in failures:
         typer.echo(failure)

@@ -7,6 +7,7 @@ interruption) resumes from the checkpoints and logs into the same run.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ TRAIN_SPLIT = "train"
 RUN_ID_FILE = "mlflow_run_id"
 METRICS_FILE = "metrics.json"
 CONFUSION_FILE = "confusion.json"
+
+logger = logging.getLogger(__name__)
 
 
 def run_training(
@@ -47,15 +50,12 @@ def run_training(
 
     run_id_path = ckpt_dir / RUN_ID_FILE
     stored = run_id_path.read_text(encoding="utf-8").strip() if run_id_path.is_file() else None
-    with tracking.start_run(
-        EXPERIMENT,
-        cfg.name,
-        params=_params(cfg),
-        tags=_tags(cfg),
-        uri=tracking.tracking_uri(settings),
-        run_id=stored,
-    ) as run:
-        if run is not None and not stored:
+
+    # Tracking is best effort: an unready or failing MLflow server never stops training or loses its outputs.
+    # Errors from training itself propagate, and the MLflow run is then marked FAILED.
+    run_cm, run = _open_run(cfg, _usable_uri(settings), stored)
+    try:
+        if run is not None and run.run_id != stored:
             run_id_path.write_text(run.run_id, encoding="utf-8")
 
         registry.family_module(cfg.family).train(cfg, data_root, model_dir, ckpt_dir)
@@ -65,9 +65,72 @@ def run_training(
         (model_dir / METRICS_FILE).write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
         (model_dir / CONFUSION_FILE).write_text(json.dumps(confusion, indent=2, sort_keys=True), encoding="utf-8")
         if run is not None:
-            run.log_metrics(metrics)
-            run.log_artifact(model_dir / CONFUSION_FILE)
+            _log_outputs(run, metrics, model_dir / CONFUSION_FILE)
+    except BaseException as exc:
+        _close_run(run_cm, exc)
+        raise
+    _close_run(run_cm, None)
     return metrics
+
+
+def _usable_uri(settings: AwsSettings | None) -> str | None:
+    """The MLflow URI, or None when the managed server is not ``Started`` or cannot be checked. Mirrors
+    ``qshield.data.build._log_run``: it never starts or changes a server."""
+    uri = tracking.tracking_uri(settings)
+    if uri is None:
+        return None
+    try:
+        status = tracking.unready_status(uri, settings.session() if settings is not None else None)
+    except Exception as exc:  # noqa: BLE001 - a failed check must not stop training
+        logger.warning("MLflow server check failed; training without run logging: %s", exc)
+        return None
+    if status is not None:
+        logger.warning("MLflow server %s; training without run logging", status)
+        return None
+    return uri
+
+
+def _open_run(cfg: ExperimentConfig, uri: str | None, stored: str | None) -> tuple[Any, Any]:
+    """Enter the MLflow run context. Returns ``(context, run)``; ``(None, None)`` when there is no URI or the run
+    cannot start."""
+    if uri is None:
+        return None, None
+    try:
+        cm = tracking.start_run(
+            EXPERIMENT,
+            cfg.name,
+            params=_params(cfg),
+            tags=_tags(cfg),
+            uri=uri,
+            run_id=stored,
+        )
+        return cm, cm.__enter__()
+    except Exception as exc:  # noqa: BLE001 - tracking must not stop training
+        logger.warning("MLflow run could not start; training without run logging: %s", exc)
+        return None, None
+
+
+def _close_run(cm: Any, exc: BaseException | None) -> None:
+    """Exit the run context. With ``exc`` (a training error) the run is marked FAILED and ``exc`` is re-raised by the
+    caller. A tracking error here is logged, never raised, because the model outputs are already written."""
+    if cm is None:
+        return
+    try:
+        if exc is None:
+            cm.__exit__(None, None, None)
+        else:
+            cm.__exit__(type(exc), exc, exc.__traceback__)
+    except Exception as tracking_exc:  # noqa: BLE001
+        if tracking_exc is not exc:
+            logger.warning("MLflow run could not be closed: %s", tracking_exc)
+
+
+def _log_outputs(run: Any, metrics: dict[str, float], confusion_path: Path) -> None:
+    try:
+        run.log_metrics(metrics)
+        run.log_artifact(confusion_path)
+    except Exception as exc:  # noqa: BLE001 - the model outputs are already on disk
+        logger.warning("MLflow logging failed; outputs are complete in %s: %s", confusion_path.parent, exc)
 
 
 def _params(cfg: ExperimentConfig) -> dict[str, Any]:

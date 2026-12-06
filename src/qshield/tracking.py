@@ -84,10 +84,16 @@ def start_run(
         yield None
         return
 
+    from mlflow.exceptions import MlflowException
     from mlflow.tracking import MlflowClient
 
     with bounded_http_env(), global_tracking_uri(uri):
         client = MlflowClient(tracking_uri=uri)
+        if run_id is not None:
+            try:
+                client.get_run(run_id)
+            except MlflowException:  # the id is unknown to this store: start a new run instead
+                run_id = None
         fresh = run_id is None
         if fresh:
             found = client.get_experiment_by_name(experiment)
