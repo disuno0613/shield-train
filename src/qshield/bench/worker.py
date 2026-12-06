@@ -36,12 +36,13 @@ def _quality(predictor: Any, data_root: Path) -> dict[str, float]:
     metrics = split_metrics(SPLIT, examples, pred)
     pipe, _ = pipeline_metrics(SPLIT, examples, pred)
     merged = {**metrics, **pipe}
-    return {key: merged[key] for key in (f"{SPLIT}/f1_micro", f"{SPLIT}/pipe_f1_micro") if key in merged}
+    # Every test_realistic key: the report needs the Cyrillic aggregate, per-label and per-script F1 of each variant.
+    return {key: value for key, value in merged.items() if key.startswith(f"{SPLIT}/")}
 
 
 def run_request(request: dict[str, Any]) -> dict[str, float]:
     """Measure one (variant, threads) pair. Returns flat keys: ``len<L>/<stat>``, ``rss_mb``, and (when ``score``)
-    ``test_realistic/f1_micro`` and ``test_realistic/pipe_f1_micro``."""
+    every ``test_realistic/*`` quality key (micro, pipeline, Cyrillic, per-label and per-script F1)."""
     threads = int(request["threads"])
     if threads < 1:
         raise ValueError(f"threads must be >= 1, got {threads}")

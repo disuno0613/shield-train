@@ -101,6 +101,7 @@ def test_bench_crf_tiny(crf_model, tiny_dataset):
     assert "bench/native/t1/len32/p95_ms" in metrics
     assert "bench/native/test_realistic/f1_micro" in metrics
     assert "bench/native/test_realistic/pipe_f1_micro" in metrics
+    assert any(key.startswith("bench/native/test_realistic/f1/") for key in metrics)
     assert "bench/native/size_mb" in metrics
     assert metrics["bench/native/t1/len32/p95_ms"] > 0
     assert metrics["bench/native/t1/rss_mb"] > 0

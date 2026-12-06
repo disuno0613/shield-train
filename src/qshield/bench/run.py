@@ -106,8 +106,8 @@ def bench_model(
 
     Metric keys: ``bench/<variant>/t<threads>/len<L>/{p50_ms,p95_ms,p99_ms,throughput_per_s}``,
     ``bench/<variant>/t<threads>/rss_mb``, ``bench/<variant>/size_mb``, and
-    ``bench/<variant>/test_realistic/{f1_micro,pipe_f1_micro}``. The F1 keys come from the first run of each variant,
-    so every variant is scored once on the same data. ``native`` has no thread setting: it runs once, as ``t1``.
+    ``bench/<variant>/test_realistic/*`` (all quality keys: micro, pipeline, Cyrillic, per-label, per-script). The quality
+    keys come from the first run of each variant, so every variant is scored once on the same data. ``native`` has no thread setting: it runs once, as ``t1``.
     """
     _check_threads(threads)
     _check_lengths(lengths)

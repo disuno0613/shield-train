@@ -46,6 +46,7 @@ from qshield.aws.storage import (
     push_raw,
     verify_dataset,
 )
+from qshield import report as round_report
 from qshield.bench.run import run_bench
 from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
@@ -399,6 +400,34 @@ def bench_cmd(
         written = run_bench(models, data, out, thread_list, length_list, settings=_optional_settings())
     except (ValueError, FileNotFoundError, RuntimeError, *_CLI_ERRORS) as exc:
         _fail(exc)
+    for path in written:
+        typer.echo(f"wrote {path}")
+
+
+@app.command("report")
+def report_cmd(
+    round_no: int = typer.Option(..., "--round", min=1, help="Round to report: the round tag of the runs and reports."),
+    out: Path = typer.Option(..., "--out", help="Directory for report.md and pareto.png."),
+    models: list[Path] | None = typer.Option(
+        None, "--models",
+        help="Directory with extracted training metrics.json files (and qshield_model.json), searched recursively. "
+             "Repeat for more. Default: models/.",
+    ),
+    bench: list[Path] | None = typer.Option(
+        None, "--bench", help="Directory with bench <train-job>.json reports, searched recursively. Repeat for more. "
+                              "Default: benchmarks/.",
+    ),
+) -> None:
+    """Write the round quality-versus-latency report (report.md and pareto.png) from local JSON files only. No MLflow
+    and no AWS: a model with training metrics but no bench report still appears, with blank latency."""
+    try:
+        train_runs = round_report.load_train_runs(models or [Path("models")])
+        bench_runs = round_report.load_bench_runs(bench or [Path("benchmarks")])
+        rows = round_report.collect(train_runs, bench_runs, round_tag=str(round_no))
+        written = round_report.write_report(rows, out, round_tag=str(round_no))
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        _fail(exc)
+    typer.echo(f"{len(rows)} row(s)")
     for path in written:
         typer.echo(f"wrote {path}")
 
