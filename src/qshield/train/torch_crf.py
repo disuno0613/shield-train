@@ -1,10 +1,14 @@
 """Partial-label losses and a linear-chain CRF, written in log space with no external CRF package.
 
 Disallowed tags are set to ``NEG`` (a large finite negative number) rather than ``-inf``, so a fully disallowed step
-gives a large finite loss and finite gradients instead of NaN. The CRF itself is generic over ``num_tags``; the BIO
-constraints are applied only in ``PartialCRF.decode`` (via ``qshield.train.decode``).
+gives a large finite loss and finite gradients instead of NaN. A token whose allowed set is empty therefore gives a
+finite loss of about 1e4; callers should ensure every masked token has at least one allowed tag. The CRF itself is
+generic over ``num_tags``; the BIO constraints are applied only in ``PartialCRF.decode`` (via
+``qshield.train.decode``).
 
-Masks must be right-padded: ``True`` for the first ``length`` positions of each row.
+Masks must be right-padded and contiguous: ``True`` for the first ``length`` positions of each row and ``False`` after.
+A row with no ``True`` is allowed and contributes 0 to the loss and decodes to ``[]``. ``nll`` and ``decode`` raise
+``ValueError`` for any other mask. Compact first-subword positions into a right-padded tensor before calling the CRF.
 """
 
 from __future__ import annotations
@@ -16,6 +20,16 @@ from qshield.labels import BIO_TAGS, TAG2ID
 from qshield.train.decode import viterbi_np
 
 NEG = -1e4
+
+
+def _check_right_padded(mask: torch.Tensor) -> None:
+    """Raise ``ValueError`` unless ``mask`` is ``True`` for exactly the first ``mask.sum(1)`` positions of each row."""
+    lengths = mask.sum(dim=1, keepdim=True)
+    expected = torch.arange(mask.shape[1], device=mask.device).unsqueeze(0) < lengths
+    if not torch.equal(mask.bool(), expected):
+        raise ValueError(
+            "mask must be right-padded and contiguous; compact first-subword positions before calling the CRF"
+        )
 
 
 def allowed_mask(sets: list[frozenset[str]], length: int) -> torch.Tensor:
@@ -74,8 +88,10 @@ class PartialCRF(nn.Module):
     def nll(self, emissions: torch.Tensor, allowed: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Batch mean of ``logZ(all paths) - logZ(paths through allowed tags)``.
 
-        ``emissions`` is ``[B, T, K]``, ``allowed`` is a bool ``[B, T, K]``, ``mask`` is a bool ``[B, T]``.
+        ``emissions`` is ``[B, T, K]``, ``allowed`` is a bool ``[B, T, K]``, ``mask`` is a bool ``[B, T]`` and must be
+        right-padded and contiguous (see the module docstring); otherwise ``ValueError`` is raised.
         """
+        _check_right_padded(mask)
         log_all = self._log_partition(emissions, mask)
         log_allowed = self._log_partition(emissions.masked_fill(~allowed, NEG), mask)
         return (log_all - log_allowed).mean()
@@ -83,10 +99,12 @@ class PartialCRF(nn.Module):
     def decode(self, emissions: torch.Tensor, mask: torch.Tensor) -> list[list[int]]:
         """BIO-constrained Viterbi per row, over the first ``mask.sum()`` positions of each row.
 
+        ``mask`` must be right-padded and contiguous (see the module docstring); otherwise ``ValueError`` is raised.
         Requires ``num_tags == len(BIO_TAGS)``; the BIO masks are defined over that tag set.
         """
         if self.num_tags != len(BIO_TAGS):
             raise ValueError(f"decode needs {len(BIO_TAGS)} BIO tags, the CRF has {self.num_tags}")
+        _check_right_padded(mask)
         em = emissions.detach().cpu().double().numpy()
         lengths = mask.sum(dim=1).tolist()
         transitions = self.transitions.detach().cpu().double().numpy()

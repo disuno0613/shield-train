@@ -253,3 +253,42 @@ def test_decode_rejects_wrong_tag_count() -> None:
     crf = PartialCRF(K)
     with pytest.raises(ValueError):
         crf.decode(torch.zeros(1, 2, K), torch.ones(1, 2, dtype=torch.bool))
+
+
+def _bad_masks() -> list[torch.Tensor]:
+    first_false = torch.tensor([[False, True, True]])
+    gap = torch.tensor([[True, False, True]])
+    left_padded = torch.tensor([[False, False, True]])
+    return [first_false, gap, left_padded]
+
+
+@pytest.mark.parametrize("mask", _bad_masks(), ids=["first_false", "gap", "left_padded"])
+def test_nll_rejects_non_right_padded_mask(mask: torch.Tensor) -> None:
+    crf = _random_crf(K, seed=17)
+    emissions = torch.zeros(1, T, K, dtype=torch.float64)
+    allowed = torch.ones(1, T, K, dtype=torch.bool)
+    with pytest.raises(ValueError, match="right-padded"):
+        crf.nll(emissions, allowed, mask)
+
+
+@pytest.mark.parametrize("mask", _bad_masks(), ids=["first_false", "gap", "left_padded"])
+def test_decode_rejects_non_right_padded_mask(mask: torch.Tensor) -> None:
+    crf = PartialCRF(len(BIO_TAGS)).double()
+    emissions = torch.zeros(1, T, len(BIO_TAGS), dtype=torch.float64)
+    with pytest.raises(ValueError, match="right-padded"):
+        crf.decode(emissions, mask)
+
+
+def test_all_false_row_is_accepted() -> None:
+    crf = _random_crf(K, seed=18)
+    emissions = torch.randn(2, T, K, dtype=torch.float64)
+    allowed = torch.ones(2, T, K, dtype=torch.bool)
+    mask = _mask_from_lengths([0, 2], T)
+    loss = crf.nll(emissions, allowed, mask)
+    assert torch.isfinite(loss)
+    assert abs(loss.item()) < TOL  # the all-False row contributes 0 and the other row has full allowed sets
+
+    crf_bio = PartialCRF(len(BIO_TAGS)).double()
+    paths = crf_bio.decode(torch.zeros(2, T, len(BIO_TAGS), dtype=torch.float64), mask)
+    assert paths[0] == []
+    assert len(paths[1]) == 2
