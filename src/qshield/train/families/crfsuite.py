@@ -130,7 +130,7 @@ def _fingerprint(model: dict[str, Any], data_root: Path, resources: str, algorit
         h.update(hashlib.sha256((data_root / f"{split}.jsonl").read_bytes()).digest())
     root = Path(resources)
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        h.update(str(path.relative_to(root)).encode())
+        h.update(path.relative_to(root).as_posix().encode())
         h.update(hashlib.sha256(path.read_bytes()).digest())
     return h.hexdigest()
 
@@ -151,6 +151,30 @@ def _mp_context():
     """forkserver where available, else spawn. The parent runs MLflow threads, so a plain fork is unsafe."""
     methods = multiprocessing.get_all_start_methods()
     return multiprocessing.get_context("forkserver" if "forkserver" in methods else "spawn")
+
+
+ABORT_GRACE_S = 5.0
+
+
+def _abort_pool(pool: ProcessPoolExecutor) -> None:
+    """Stop the grid pool after a failure. Queued fits are cancelled. Running worker processes are terminated, and
+    killed if they survive ``ABORT_GRACE_S``. Without this, the interpreter's exit hook joins the workers, so the
+    process stays alive until every running fit finishes (hours, on a failed job).
+
+    A terminated fit can leave a model file without ``result.json`` (the marker is written last, atomically). The next
+    run refits that point. A half-written ``result.json.tmp`` is ignored and overwritten.
+    """
+    # Read the workers first: shutdown() clears the pool's process table.
+    processes = list((getattr(pool, "_processes", None) or {}).values())
+    pool.shutdown(wait=False, cancel_futures=True)
+    for proc in processes:
+        if proc.is_alive():
+            proc.terminate()
+    for proc in processes:
+        proc.join(ABORT_GRACE_S)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(ABORT_GRACE_S)
 
 
 def _write_json_atomic(path: Path, record: dict[str, Any]) -> None:
@@ -300,9 +324,7 @@ def fit(cfg: ExperimentConfig, data_root: Path, model_path: Path, ckpt_dir: Path
                 records[index] = future.result()
                 _progress(done, total, records[index])
         except BaseException:
-            # Queued fits are dropped at once. Fits already running finish on their own; waiting for them would
-            # delay the failure by hours.
-            pool.shutdown(wait=False, cancel_futures=True)
+            _abort_pool(pool)
             raise
         pool.shutdown(wait=True)
 

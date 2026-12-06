@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import logging
 import shutil
 import time
@@ -359,3 +360,53 @@ def test_n_jobs_change_reuses_checkpoints(tiny_dataset, tmp_path, caplog):
     # Two grid lines and the refit line, all reused.
     assert caplog.text.count("reused") == 3
     assert "time=" not in caplog.text
+
+
+def test_abort_terminates_real_worker_processes():
+    from concurrent.futures import ProcessPoolExecutor
+
+    from tests.train.pool_helpers import hold
+
+    pool = ProcessPoolExecutor(max_workers=2, mp_context=crfsuite._mp_context())
+    for _ in range(2):
+        pool.submit(hold, 20)
+    processes = list(pool._processes.values())
+    assert processes, "the pool must have started worker processes for this test to mean anything"
+
+    started = time.monotonic()
+    crfsuite._abort_pool(pool)
+
+    assert time.monotonic() - started < 10
+    assert not any(proc.is_alive() for proc in processes)
+
+
+def test_worker_failure_in_real_pool_aborts_promptly(tiny_dataset, tmp_path):
+    cfg = load_experiment(_write_grid(tmp_path, "abort", {
+        "c1_grid": [0.01, 0.1, 0.2, 0.3], "c2_grid": [0.05], "n_jobs": 2,
+    }))
+    ckpt = tmp_path / "ckpt"
+    (ckpt / "grid").mkdir(parents=True)
+    # A file where the first point's directory must go: that worker fails at mkdir, straight away.
+    (ckpt / "grid" / "c1=0.01_c2=0.05").write_text("blocks the point's directory", encoding="utf-8")
+
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        crfsuite.fit(cfg, tiny_dataset, tmp_path / "m.crfsuite", ckpt_dir=ckpt)
+
+    assert time.monotonic() - started < 30
+    assert [proc for proc in multiprocessing.active_children() if proc.is_alive()] == []
+
+
+def test_record_without_fingerprint_is_refit(tiny_dataset, tmp_path, fit_counter):
+    cfg = load_experiment(_write_grid(tmp_path, "pre_fix", {}))
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "a.crfsuite", ckpt_dir=ckpt)
+    for path in list((ckpt / "grid").glob("c1=*/result.json")) + [ckpt / "refit" / "result.json"]:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        del record["fingerprint"]  # what a checkpoint written before fingerprints looks like
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+    fit_counter.clear()
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "b.crfsuite", ckpt_dir=ckpt)
+
+    assert len(fit_counter) == 3
