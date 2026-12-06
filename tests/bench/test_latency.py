@@ -73,3 +73,10 @@ def test_pipeline_call_whitespace_only():
 
 def test_pipeline_call_all_outside_gives_no_entities():
     assert pipeline_call(_AllOutside())("Aida Nurlanova joined Ortas LLP.") == []
+
+
+def test_measure_throughput_is_finite_when_calls_take_no_time():
+    stats = measure(lambda _text: None, ["a"], warmup=0, iters=3)
+
+    assert stats["throughput_per_s"] < float("inf")
+    assert stats["throughput_per_s"] > 0

@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import os
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -62,6 +63,8 @@ def write_model_meta(model_dir: Path, cfg: ExperimentConfig) -> None:
         "head": cfg.head,
         "tags": list(BIO_TAGS),
         "config": dataclasses.asdict(cfg),
+        # The SageMaker training job that wrote this model (set by the launcher). Absent or null when trained locally.
+        "job_name": os.environ.get("QSHIELD_JOB_NAME") or None,
     }
     (model_dir / META_NAME).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 

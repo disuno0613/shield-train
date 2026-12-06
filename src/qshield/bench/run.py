@@ -2,8 +2,9 @@
 
 ``bench_model`` benches one model directory. Each (variant, threads) pair runs in a fresh subprocess
 (``qshield.bench.worker``), so its peak RSS is its own. Variants: ``torch`` (hf), ``fp32`` and ``int8`` (hf, ONNX),
-``native`` (crfsuite). ``run_bench`` extracts every ``model.tar.gz`` under the given directories, writes one
-``<train-job>.json`` report per model and logs one MLflow run per model to ``qshield-bench``.
+``native`` (crfsuite, which has no thread setting and runs once as ``t1``). ``run_bench`` extracts every
+``model.tar.gz`` under the given directories, writes one ``<train-job>.json`` report per model and logs one MLflow run
+per model to ``qshield-bench``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,8 @@ DEFAULT_ITERS = 200
 WORKER_MODULE = "qshield.bench.worker"
 # The SageMaker output directory of a training job is <S3OutputPath>/<job-name>/output/.
 OUTPUT_DIR = "output"
+# Written by the training container; "local" marks a run outside SageMaker.
+LOCAL_JOB = "local"
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +106,8 @@ def bench_model(
 
     Metric keys: ``bench/<variant>/t<threads>/len<L>/{p50_ms,p95_ms,p99_ms,throughput_per_s}``,
     ``bench/<variant>/t<threads>/rss_mb``, ``bench/<variant>/size_mb``, and
-    ``bench/<variant>/test_realistic/{f1_micro,pipe_f1_micro}``. The F1 keys come from the first thread count, so
-    every variant is scored once on the same data.
+    ``bench/<variant>/test_realistic/{f1_micro,pipe_f1_micro}``. The F1 keys come from the first run of each variant,
+    so every variant is scored once on the same data. ``native`` has no thread setting: it runs once, as ``t1``.
     """
     _check_threads(threads)
     _check_lengths(lengths)
@@ -114,7 +118,8 @@ def bench_model(
     metrics: dict[str, float] = {}
     for variant in variants_for(family):
         metrics[f"bench/{variant}/size_mb"] = _size_mb(model_dir, variant)
-        for index, count in enumerate(threads):
+        counts = [1] if variant == "native" else threads
+        for index, count in enumerate(counts):
             result = _run_worker({
                 "model_dir": str(model_dir),
                 "data_root": str(data_root),
@@ -163,13 +168,21 @@ def extract(archive: Path, dest: Path) -> Path:
     return dest
 
 
-def train_job_name(archive: Path, models_root: Path) -> str:
-    """The training job that wrote ``archive``. A SageMaker output archive sits at ``<job>/output/model.tar.gz``;
-    any other archive is named after its own directory."""
+def path_job_name(archive: Path, models_root: Path) -> str:
+    """Fallback train job name from the archive path: a SageMaker output archive sits at ``<job>/output/model.tar.gz``;
+    any other archive is named after its own directory. Used only when the model meta has no ``job_name``."""
     parent = Path(archive).parent
     if parent.name == OUTPUT_DIR and parent.parent.name:
         return parent.parent.name
     return parent.name or Path(models_root).name
+
+
+def meta_job_name(meta: dict[str, Any]) -> str | None:
+    """The training job named in the model meta, or None when it is absent, empty or ``local``."""
+    value = meta.get("job_name")
+    if isinstance(value, str) and value and value != LOCAL_JOB:
+        return value
+    return None
 
 
 def model_tags(meta: dict[str, Any]) -> dict[str, str]:
@@ -200,6 +213,14 @@ def _usable_uri(settings: AwsSettings | None) -> str | None:
     return uri
 
 
+@dataclass
+class _Model:
+    train_job: str
+    archive: Path
+    model_dir: Path
+    meta: dict[str, Any]
+
+
 def run_bench(
     models: list[Path],
     data_root: Path,
@@ -212,7 +233,11 @@ def run_bench(
     iters: int = DEFAULT_ITERS,
 ) -> list[Path]:
     """Bench every ``model.tar.gz`` under each directory in ``models``. Writes ``<train-job>.json`` per model into
-    ``out_dir`` and returns those paths. Logging to MLflow is best effort once the reports are written."""
+    ``out_dir`` and returns those paths. Logging to MLflow is best effort once the reports are written.
+
+    The train job is the ``job_name`` in the model meta when present, else the name from the archive path. Two archives
+    that resolve to the same train job are refused before anything is benched.
+    """
     _check_threads(threads)
     _check_lengths(lengths)
     archives: list[tuple[Path, Path]] = []
@@ -221,39 +246,44 @@ def run_bench(
     if not archives:
         raise ValueError(f"no {MODEL_ARCHIVE} under {', '.join(str(m) for m in models)}")
 
-    names: dict[str, Path] = {}
-    for root, archive in archives:
-        name = train_job_name(archive, root)
-        if name in names:
-            raise ValueError(f"two archives would share the report name {name!r}: {names[name]} and {archive}")
-        names[name] = archive
-
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    uri = _usable_uri(settings)
-    written: list[Path] = []
-    for name, archive in names.items():
-        work = Path(tempfile.mkdtemp(prefix="qshield-bench-model-"))
-        try:
-            model_dir = extract(archive, work / name)
+    work = Path(tempfile.mkdtemp(prefix="qshield-bench-models-"))
+    try:
+        found: list[_Model] = []
+        for index, (root, archive) in enumerate(archives):
+            model_dir = extract(archive, work / str(index))
             meta = json.loads((model_dir / registry.META_NAME).read_text(encoding="utf-8"))
-            tags = model_tags(meta)
-            metrics = bench_model(model_dir, data_root, threads, lengths, warmup=warmup, iters=iters)
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+            train_job = meta_job_name(meta) or path_job_name(archive, root)
+            found.append(_Model(train_job, archive, model_dir, meta))
 
-        report = {
-            "train_job": name,
-            "archive": str(archive),
-            "tags": tags,
-            "params": {"threads": threads, "lengths": lengths},
-            "metrics": metrics,
-        }
-        path = out_dir / f"{name}.json"
-        path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-        written.append(path)
-        _log(name, report, path, uri)
-    return written
+        seen: dict[str, Path] = {}
+        for model in found:
+            if model.train_job in seen:
+                raise ValueError(
+                    f"two archives would share the report name {model.train_job!r}: "
+                    f"{seen[model.train_job]} and {model.archive}"
+                )
+            seen[model.train_job] = model.archive
+
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        uri = _usable_uri(settings)
+        written: list[Path] = []
+        for model in found:
+            metrics = bench_model(model.model_dir, data_root, threads, lengths, warmup=warmup, iters=iters)
+            report = {
+                "train_job": model.train_job,
+                "archive": str(model.archive),
+                "tags": model_tags(model.meta),
+                "params": {"threads": threads, "lengths": lengths},
+                "metrics": metrics,
+            }
+            path = out_dir / f"{model.train_job}.json"
+            path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+            written.append(path)
+            _log(model.train_job, report, path, uri)
+        return written
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _log(name: str, report: dict[str, Any], path: Path, uri: str | None) -> None:

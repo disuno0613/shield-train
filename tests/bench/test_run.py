@@ -6,6 +6,7 @@ Everything runs on CPU in ``tmp_path``. Benchmark subprocesses are real; MLflow 
 from __future__ import annotations
 
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
@@ -78,15 +79,39 @@ def hf_model(tiny_dataset, tmp_path) -> Path:
     return model_dir
 
 
+def _archive(model_dir: Path, dest: Path, job_name: str | None = None) -> Path:
+    """Tar a copy of ``model_dir`` to ``dest``. With ``job_name`` the copy's meta names that training job."""
+    src = dest.parent / "src"
+    shutil.copytree(model_dir, src)
+    if job_name is not None:
+        meta_path = src / "qshield_model.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["job_name"] = job_name
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    with tarfile.open(dest, "w:gz") as tar:
+        for path in src.iterdir():
+            tar.add(path, arcname=path.name)
+    shutil.rmtree(src)
+    return dest
+
+
 def test_bench_crf_tiny(crf_model, tiny_dataset):
     metrics = bench_run.bench_model(crf_model, tiny_dataset, [1], [32], warmup=1, iters=5)
 
     assert "bench/native/t1/len32/p95_ms" in metrics
     assert "bench/native/test_realistic/f1_micro" in metrics
+    assert "bench/native/test_realistic/pipe_f1_micro" in metrics
     assert "bench/native/size_mb" in metrics
     assert metrics["bench/native/t1/len32/p95_ms"] > 0
     assert metrics["bench/native/t1/rss_mb"] > 0
     assert not any(key.startswith(("bench/torch/", "bench/int8/", "bench/fp32/")) for key in metrics)
+
+
+def test_native_runs_once_as_t1(crf_model, tiny_dataset):
+    metrics = bench_run.bench_model(crf_model, tiny_dataset, [1, 4], [32], warmup=1, iters=2)
+
+    assert "bench/native/t1/len32/p50_ms" in metrics
+    assert not any(key.startswith("bench/native/t4/") for key in metrics)
 
 
 def test_bench_hf_compares_variants_on_same_data(hf_model, tiny_dataset):
@@ -131,6 +156,35 @@ def test_extract_refuses_path_traversal(tmp_path):
     assert not (tmp_path / "escape.txt").exists()
 
 
+def test_report_is_named_by_meta_job_name_not_channel(crf_model, tiny_dataset, tmp_path):
+    """A bench processing job mounts each model as a channel (m0), so the path says nothing about the job."""
+    job = "qs-train-crf-20261205-093015"
+    _archive(crf_model, tmp_path / "models" / "m0" / "model.tar.gz", job_name=job)
+
+    written = bench_run.run_bench([tmp_path / "models"], tiny_dataset, tmp_path / "out", [1], [32], warmup=1, iters=2)
+
+    assert [p.name for p in written] == [f"{job}.json"]
+    report = json.loads(written[0].read_text(encoding="utf-8"))
+    assert report["train_job"] == job
+
+
+def test_path_fallback_when_meta_has_no_job_name(crf_model, tiny_dataset, tmp_path):
+    _archive(crf_model, tmp_path / "models" / "m1" / "model.tar.gz")
+
+    written = bench_run.run_bench([tmp_path / "models"], tiny_dataset, tmp_path / "out", [1], [32], warmup=1, iters=2)
+
+    assert [p.name for p in written] == ["m1.json"]
+
+
+def test_same_meta_job_name_in_two_archives_collides(crf_model, tmp_path):
+    job = "qs-train-crf-20261205-093015"
+    _archive(crf_model, tmp_path / "models" / "m0" / "model.tar.gz", job_name=job)
+    _archive(crf_model, tmp_path / "models" / "m1" / "model.tar.gz", job_name=job)
+
+    with pytest.raises(ValueError, match="share the report name"):
+        bench_run.run_bench([tmp_path / "models"], tmp_path, tmp_path / "out", [1], [32], warmup=1, iters=2)
+
+
 def test_cli_bench_writes_one_json_per_model(crf_model, tiny_dataset, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_optional_settings", lambda: None)
     models = tmp_path / "models" / "qs-train-crf-20261205-093015" / "output"
@@ -159,6 +213,33 @@ def test_cli_bench_writes_one_json_per_model(crf_model, tiny_dataset, tmp_path, 
     assert report["tags"]["family"] == "crfsuite"
 
 
+def test_cli_bench_accepts_two_models_dirs(crf_model, tiny_dataset, tmp_path, monkeypatch):
+    """--models is repeatable (ruling R3): each directory is searched, and every model gets its own report."""
+    monkeypatch.setattr(cli, "_optional_settings", lambda: None)
+    _archive(crf_model, tmp_path / "m0-root" / "m0" / "model.tar.gz", job_name="qs-train-a-20261205-093015")
+    _archive(crf_model, tmp_path / "m1-root" / "m1" / "model.tar.gz", job_name="qs-train-b-20261205-093015")
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "bench",
+            "--models", str(tmp_path / "m0-root"),
+            "--models", str(tmp_path / "m1-root"),
+            "--data", str(tiny_dataset),
+            "--out", str(out),
+            "--threads", "1",
+            "--lengths", "32",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in out.iterdir()) == [
+        "qs-train-a-20261205-093015.json",
+        "qs-train-b-20261205-093015.json",
+    ]
+
+
 def test_cli_bench_rejects_zero_threads(tmp_path):
     result = CliRunner().invoke(
         cli.app,
@@ -175,11 +256,8 @@ def test_run_bench_logs_one_mlflow_run_per_model(crf_model, tiny_dataset, tmp_pa
 
     uri = (tmp_path / "mlruns").as_uri()
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
-    models = tmp_path / "models" / "qs-train-crf-20261205-093015" / "output"
-    models.mkdir(parents=True)
-    with tarfile.open(models / "model.tar.gz", "w:gz") as tar:
-        for path in crf_model.iterdir():
-            tar.add(path, arcname=path.name)
+    job = "qs-train-crf-20261205-093015"
+    _archive(crf_model, tmp_path / "models" / "m0" / "model.tar.gz", job_name=job)
 
     bench_run.run_bench([tmp_path / "models"], tiny_dataset, tmp_path / "out", [1], [32], warmup=1, iters=2)
 
@@ -187,7 +265,27 @@ def test_run_bench_logs_one_mlflow_run_per_model(crf_model, tiny_dataset, tmp_pa
     experiment = client.get_experiment_by_name("qshield-bench")
     runs = client.search_runs([experiment.experiment_id])
     assert len(runs) == 1
-    assert runs[0].data.tags["train_job"] == "qs-train-crf-20261205-093015"
+    assert runs[0].info.run_name == job
+    assert runs[0].data.tags["train_job"] == job
     assert runs[0].data.tags["family"] == "crfsuite"
     assert runs[0].data.tags["dataset_version"] == "tiny"
     assert "bench/native/t1/len32/p95_ms" in runs[0].data.metrics
+
+
+def test_write_model_meta_records_the_training_job(tmp_path, monkeypatch):
+    from qshield.train import registry
+    from qshield.train.config import load_experiment
+
+    monkeypatch.setenv("QSHIELD_JOB_NAME", "qs-train-crf-20261205-093015")
+    model_dir = tmp_path / "model"
+    registry.write_model_meta(model_dir, load_experiment(_crf_config(tmp_path)))
+
+    meta = json.loads((model_dir / registry.META_NAME).read_text(encoding="utf-8"))
+    assert meta["job_name"] == "qs-train-crf-20261205-093015"
+    assert bench_run.meta_job_name(meta) == "qs-train-crf-20261205-093015"
+
+
+@pytest.mark.parametrize("job_name", [None, "", "local"])
+def test_meta_job_name_ignores_local_and_empty(job_name):
+    assert bench_run.meta_job_name({"job_name": job_name}) is None
+    assert bench_run.meta_job_name({}) is None

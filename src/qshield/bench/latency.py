@@ -107,5 +107,5 @@ def measure(
         "p50_ms": _percentile(sorted_ms, 50),
         "p95_ms": _percentile(sorted_ms, 95),
         "p99_ms": _percentile(sorted_ms, 99),
-        "throughput_per_s": iters / total_s if total_s > 0 else float("inf"),
+        "throughput_per_s": iters / max(total_s, 1e-9),
     }

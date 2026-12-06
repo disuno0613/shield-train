@@ -26,7 +26,6 @@ from qshield.aws.jobs import (
     preflight,
 )
 from qshield.aws.secrets import SecretError, get_hf_token
-from qshield.bench.run import run_bench
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
     init_cache,
@@ -41,6 +40,7 @@ from qshield.aws.storage import (
     push_raw,
     verify_dataset,
 )
+from qshield.bench.run import run_bench
 from qshield.data import fetch as fetch_data
 from qshield.data.build import build_dataset, load_build_config
 from qshield import tracking
