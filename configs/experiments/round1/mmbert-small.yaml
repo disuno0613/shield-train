@@ -1,0 +1,13 @@
+# Round 1 mmBERT small (multilingual ModernBERT). Softmax head, partial-label loss.
+name: mmbert-small-round1
+family: hf
+dataset_version: v1
+head: softmax
+round: 1
+seed: 13
+model:
+  name: jhu-clsp/mmBERT-small
+train: {}
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge]
+  spot: true

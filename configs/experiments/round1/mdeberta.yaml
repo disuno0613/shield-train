@@ -1,0 +1,15 @@
+# Round 1 mdeberta-v3-base (backbone of gliner-multi-v2.1). Softmax head, partial-label loss.
+name: mdeberta-round1
+family: hf
+dataset_version: v1
+head: softmax
+round: 1
+seed: 13
+model:
+  name: microsoft/mdeberta-v3-base
+train:
+  batch_size: 16
+  grad_accum: 2
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge]
+  spot: true

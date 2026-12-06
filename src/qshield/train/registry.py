@@ -24,6 +24,7 @@ META_NAME = "qshield_model.json"
 # ``load(model_dir) -> Predictor``.
 FAMILIES: dict[str, str] = {
     "crfsuite": "qshield.train.families.crfsuite",
+    "hf": "qshield.train.families.hf",
 }
 
 
