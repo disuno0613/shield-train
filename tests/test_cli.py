@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 
 from qshield import cli
 from qshield.cli import app
+from tests.train.conftest import tiny_dataset  # noqa: F401
 
 SMOKE = "configs/dataset/smoke.yaml"
 runner = CliRunner()
@@ -206,3 +207,48 @@ def test_build_unlabeled_refuses_incomplete_eval_files(tmp_path, monkeypatch, wi
     assert "dev.jsonl and at least one test_*.jsonl" in r.output
     assert called == []
     assert not (out_root / "u1" / "unlabeled.jsonl").exists()
+
+
+def test_cli_train_smoke(tiny_dataset, tmp_path, monkeypatch):
+    from qshield.train import registry
+
+    monkeypatch.setitem(registry.FAMILIES, "fake", "tests.train.fake_family")
+    config = tmp_path / "experiment.yaml"
+    config.write_text(
+        "name: fake-smoke\nfamily: fake\ndataset_version: tiny\nmodel: {name: fake}\ntrain: {}\n"
+        "job: {instance_types: [ml.g6.xlarge]}\n",
+        encoding="utf-8",
+    )
+    r = runner.invoke(
+        app,
+        ["train", str(config), "--data", str(tiny_dataset), "--out", str(tmp_path / "model"),
+         "--checkpoints", str(tmp_path / "ckpt")],
+    )
+    assert r.exit_code == 0, r.output
+    assert (tmp_path / "model" / "metrics.json").is_file()
+
+
+def test_cli_eval_regression_exit_code(tiny_dataset, tmp_path, monkeypatch):
+    from qshield.train import registry, runner as train_runner
+
+    monkeypatch.setitem(registry.FAMILIES, "fake", "tests.train.fake_family")
+    config = tmp_path / "experiment.yaml"
+    config.write_text(
+        "name: fake-smoke\nfamily: fake\ndataset_version: tiny\nmodel: {name: fake}\ntrain: {}\n"
+        "job: {instance_types: [ml.g6.xlarge]}\n",
+        encoding="utf-8",
+    )
+    model_dir = tmp_path / "model"
+    train_runner.run_training(config, tiny_dataset, model_dir, tmp_path / "ckpt")
+    cases = tmp_path / "cases.yaml"
+    cases.write_text(
+        "- id: email_ok\n  text: \"Write to ali@example.com today.\"\n"
+        "  expect: [{text: \"ali@example.com\", type: EMAIL}]\n  rules_only: true\n"
+        "- id: address_missing\n  text: \"Write to ali@example.com today.\"\n"
+        "  expect: [{text: \"Almaty\", type: ADDRESS}]\n  rules_only: true\n",
+        encoding="utf-8",
+    )
+    r = runner.invoke(app, ["eval", "regression", str(model_dir), "--cases", str(cases)])
+    assert r.exit_code == 1, r.output
+    assert "address_missing" in r.output
+    assert "email_ok" not in r.output

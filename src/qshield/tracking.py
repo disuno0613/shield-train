@@ -71,11 +71,14 @@ def start_run(
     params: dict[str, Any],
     tags: dict[str, str],
     uri: str | None,
+    run_id: str | None = None,
 ) -> Iterator[ActiveRun | None]:
     """Run a block as one MLflow run in ``experiment``. Yields None and does nothing when ``uri`` is None.
 
-    Every run carries the tags ``git_sha``, ``dataset_version`` (from ``tags``, else "unknown") and ``job_name``
+    Every new run carries the tags ``git_sha``, ``dataset_version`` (from ``tags``, else "unknown") and ``job_name``
     (from ``QSHIELD_JOB_NAME``, else "local"). The run is marked FAILED if the block raises.
+
+    With ``run_id``, the block resumes that existing run: no new run is created and the params are not logged again.
     """
     if uri is None:
         yield None
@@ -85,18 +88,21 @@ def start_run(
 
     with bounded_http_env(), global_tracking_uri(uri):
         client = MlflowClient(tracking_uri=uri)
-        found = client.get_experiment_by_name(experiment)
-        experiment_id = found.experiment_id if found is not None else client.create_experiment(experiment)
-        standard = {
-            "git_sha": _git_sha(),
-            "dataset_version": tags.get("dataset_version", "unknown"),
-            "job_name": os.environ.get(JOB_NAME_ENV) or "local",
-        }
-        run = client.create_run(experiment_id, run_name=run_name, tags={**tags, **standard})
-        run_id = run.info.run_id
+        fresh = run_id is None
+        if fresh:
+            found = client.get_experiment_by_name(experiment)
+            experiment_id = found.experiment_id if found is not None else client.create_experiment(experiment)
+            standard = {
+                "git_sha": _git_sha(),
+                "dataset_version": tags.get("dataset_version", "unknown"),
+                "job_name": os.environ.get(JOB_NAME_ENV) or "local",
+            }
+            run = client.create_run(experiment_id, run_name=run_name, tags={**tags, **standard})
+            run_id = run.info.run_id
         try:
-            for key, value in params.items():
-                client.log_param(run_id, key, value)
+            if fresh:
+                for key, value in params.items():
+                    client.log_param(run_id, key, value)
             yield ActiveRun(client, run_id)
         except BaseException:
             client.set_terminated(run_id, "FAILED")

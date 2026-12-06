@@ -1,5 +1,5 @@
 """Command-line entry points: ``qshield build-dataset``, ``build-unlabeled``, ``check-rules``,
-``fetch``, ``aws sync-outputs``, ``dataset`` and ``raw``."""
+``fetch``, ``train``, ``eval regression``, ``aws sync-outputs``, ``dataset`` and ``raw``."""
 
 from __future__ import annotations
 
@@ -45,7 +45,10 @@ from qshield.data.build import build_dataset, load_build_config
 from qshield import tracking
 from qshield.data.schema import read_jsonl, text_hash
 from qshield.data.unlabeled import build_unlabeled, source_version, write_unlabeled_stats
+from qshield.eval.regression import load_cases, run_regression
 from qshield.rules.engine import apply_rules
+from qshield.train.registry import load_predictor
+from qshield.train.runner import run_training
 
 app = typer.Typer(help="QShield multilingual PII NER data tooling.", no_args_is_help=True)
 aws_app = typer.Typer(help="AWS MLOps helpers.", no_args_is_help=True)
@@ -60,6 +63,8 @@ jobs_app = typer.Typer(help="SageMaker job status.", no_args_is_help=True)
 app.add_typer(jobs_app, name="jobs")
 mlflow_app = typer.Typer(help="SageMaker managed MLflow tracking server.", no_args_is_help=True)
 app.add_typer(mlflow_app, name="mlflow")
+eval_app = typer.Typer(help="Evaluate a trained model directory.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
 
 # Failures that are reported as one ``error:`` line with exit code 1, never as a traceback.
 _CLI_ERRORS = (
@@ -296,6 +301,40 @@ def aws_check(
         _fail(exc)
     if failed:
         raise typer.Exit(1)
+
+
+@app.command("train")
+def train_cmd(
+    config: Path,
+    data: Path = typer.Option(..., "--data", help="Directory with the split JSONL files."),
+    out: Path = typer.Option(..., "--out", help="Model directory to write."),
+    checkpoints: Path = typer.Option(
+        ..., "--checkpoints", help="Checkpoint directory. Holds the MLflow run id, so a restart resumes the run."
+    ),
+) -> None:
+    """Train the experiment described by CONFIG and write its model directory."""
+    try:
+        run_training(config, data, out, checkpoints, settings=_optional_settings())
+    except (ValueError, FileNotFoundError) as exc:
+        _fail(exc)
+    typer.echo(f"wrote {out}")
+
+
+@eval_app.command("regression")
+def eval_regression(
+    model_dir: Path,
+    cases: Path = typer.Option(Path("resources/regression/cases.yaml"), "--cases", help="Regression cases YAML."),
+) -> None:
+    """Run the regression cases against MODEL_DIR. Exits 1 when any case fails."""
+    try:
+        failures = run_regression(load_predictor(model_dir), load_cases(cases))
+    except (ValueError, FileNotFoundError) as exc:
+        _fail(exc)
+    for failure in failures:
+        typer.echo(failure)
+    if failures:
+        raise typer.Exit(1)
+    typer.echo("all regression cases passed")
 
 
 @app.command("launch")

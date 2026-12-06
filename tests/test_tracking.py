@@ -317,3 +317,22 @@ def test_stopped_server_skips_build_logging_without_mlflow_calls(tmp_path, monke
     stub.assert_no_pending_responses()
     assert (out / "stats.json").is_file()
     assert any("Stopped" in r.getMessage() and "skipping" in r.getMessage() for r in caplog.records)
+
+
+def test_start_run_resumes_existing_run(tmp_path):
+    uri = f"file:{tmp_path}"
+    with tracking.start_run("qshield-datasets", "run", params={"seed": "1"}, tags={}, uri=uri) as run:
+        run_id = run.run_id
+    with tracking.start_run("qshield-datasets", "run", params={}, tags={}, uri=uri, run_id=run_id) as again:
+        assert again.run_id == run_id
+    assert len(_runs(uri)) == 1
+
+
+def test_start_run_resume_without_uri_is_noop():
+    with tracking.start_run("qshield-datasets", "run", params={}, tags={}, uri=None, run_id="abc") as run:
+        assert run is None
+
+
+def _runs(uri):
+    client = MlflowClient(tracking_uri=uri)
+    return client.search_runs([client.get_experiment_by_name("qshield-datasets").experiment_id])

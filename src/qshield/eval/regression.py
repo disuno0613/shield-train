@@ -10,18 +10,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import yaml
 
 from qshield.rules.engine import Entity, apply_rules
 from qshield.text.tokenize import bio_to_spans, pretokenize
-
-
-class Predictor(Protocol):
-    """Any object that tags a batch of pre-tokenised texts with BIO tags, one list per text."""
-
-    def predict(self, batch: list[list[str]]) -> list[list[str]]: ...
+from qshield.train.registry import Predictor
 
 
 @dataclass
