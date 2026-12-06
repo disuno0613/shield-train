@@ -47,6 +47,7 @@ DEFAULTS: dict[str, Any] = {
     "patience": 2,
     "weight_decay": 0.01,
     "max_grad_norm": 1.0,
+    "export_onnx": True,
 }
 DROPOUT = 0.1
 EVAL_BATCH = 32
@@ -438,6 +439,11 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
             break
 
     _publish_best(ckpt_dir, model_dir)
+    if bool(hp["export_onnx"]):
+        # After publish: the export reads the published torch weights. A failure raises and leaves them in place.
+        from qshield.export import onnx as onnx_export
+
+        onnx_export.export_onnx(model_dir)
     metrics = {} if kk_rate is None else {"dev/kk_unk_rate": kk_rate}
     (model_dir / registry.TRAIN_METRICS_FILE).write_text(json.dumps(metrics, sort_keys=True), encoding="utf-8")
 

@@ -66,8 +66,18 @@ def write_model_meta(model_dir: Path, cfg: ExperimentConfig) -> None:
     (model_dir / META_NAME).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def load_predictor(model_dir: Path) -> Predictor:
-    """Read the model directory's meta, refuse a tag list that differs from ``BIO_TAGS``, then dispatch to its family."""
+VARIANTS: tuple[str, ...] = ("torch", "fp32", "int8")
+
+
+def load_predictor(model_dir: Path, variant: str = "torch", threads: int = 4) -> Predictor:
+    """Read the model directory's meta, refuse a tag list that differs from ``BIO_TAGS``, then load the predictor.
+
+    ``variant="torch"`` dispatches to the family's ``load``; ``threads`` is ignored there (the caller sets torch's
+    thread count). ``"fp32"`` and ``"int8"`` load the exported ONNX files with ``threads`` intra-op threads; they exist
+    only for the ``hf`` family.
+    """
+    if variant not in VARIANTS:
+        raise ValueError(f"variant must be one of {list(VARIANTS)}, got {variant!r}")
     model_dir = Path(model_dir)
     meta_path = model_dir / META_NAME
     if not meta_path.is_file():
@@ -75,4 +85,11 @@ def load_predictor(model_dir: Path) -> Predictor:
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("tags") != list(BIO_TAGS):
         raise ValueError(f"{meta_path} tags differ from qshield.labels.BIO_TAGS")
-    return family_module(meta["family"]).load(model_dir)
+    family = meta["family"]
+    if variant == "torch":
+        return family_module(family).load(model_dir)
+    if family != "hf":
+        raise ValueError(f"variant {variant!r} exists only for the hf family, not {family!r}")
+    from qshield.export.onnx import OnnxPredictor
+
+    return OnnxPredictor(model_dir, variant=variant, threads=threads)
