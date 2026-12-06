@@ -17,7 +17,7 @@ from qshield.data.schema import Example
 from qshield.eval.metrics import split_metrics
 from qshield.eval.pipeline import pipeline_metrics
 from qshield.train import registry
-from qshield.train.config import ExperimentConfig, load_experiment
+from qshield.train.config import ExperimentConfig, apply_overrides, load_experiment
 from qshield.train.data import list_splits, load_split
 
 EXPERIMENT = "qshield-ner"
@@ -37,13 +37,16 @@ def run_training(
     ckpt_dir: str | Path,
     *,
     settings: AwsSettings | None = None,
+    dataset_version: str | None = None,
+    epochs: int | None = None,
 ) -> dict[str, float]:
     """Train the experiment in ``cfg_path`` and return the metrics written to ``model_dir/metrics.json``.
 
-    ``train/`` metrics are never computed or logged: the train split is not scored. The MLflow URI comes from
-    ``tracking.tracking_uri(settings)``; with no URI nothing is logged.
+    ``dataset_version`` and ``epochs`` replace the config's values. The launcher passes them as flags, because the
+    image holds its own copy of the config. ``train/`` metrics are never computed or logged: the train split is not
+    scored. The MLflow URI comes from ``tracking.tracking_uri(settings)``; with no URI nothing is logged.
     """
-    cfg = load_experiment(cfg_path)
+    cfg = apply_overrides(load_experiment(cfg_path), dataset_version=dataset_version, epochs=epochs)
     data_root, model_dir, ckpt_dir = Path(data_root), Path(model_dir), Path(ckpt_dir)
     model_dir.mkdir(parents=True, exist_ok=True)
     ckpt_dir.mkdir(parents=True, exist_ok=True)

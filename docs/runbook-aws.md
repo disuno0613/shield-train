@@ -293,6 +293,98 @@ qshield launch configs/jobs/build-unlabeled.yaml --wait --allow-dirty
 qshield dataset verify v1-unlabeled --deep
 ```
 
+## Training and benchmark (round 1)
+
+Trains the round-1 experiments in `configs/experiments/round1/` on SageMaker and benches the trained models on CPU.
+Every job runs in SageMaker. Nothing is trained or benched on this machine.
+
+### Costs and quotas
+
+| Item | Cost or limit |
+|---|---|
+| Training `ml.g6.xlarge` spot | about $1.0 per hour, about a third of on-demand |
+| Training quota, GPU (`ml.g6.xlarge`, `ml.g5.xlarge`, `ml.g6e.xlarge`) | one instance each, on-demand and spot |
+| Training quota, CPU (`ml.c7i.4xlarge`) | 4 |
+| Processing quota, bench (`ml.c7i.2xlarge`) | 2 |
+| MLflow Small | $0.886 per hour while it runs: start it before, stop it after |
+
+`qshield sweep` keeps within these quotas. It never asks for more of a quota than is free.
+
+### Prerequisites
+
+- The CPU image is pushed (step 9 of the dataset steps above). The GPU image is built and pushed as well, with the
+  same `--allow-dirty` choice:
+
+```
+qshield image build gpu --allow-dirty
+qshield image push gpu --allow-dirty
+```
+
+- `v1` is published and verified. `smoke-llm-1` verifies too (step 14).
+
+### Steps
+
+1. Start MLflow and wait for `Started` (`qshield mlflow start`, then `qshield mlflow status`).
+2. Validate one config. `--dry-run` reads the YAML, checks it against the job-spec rules and prints the container
+   command. It makes no AWS call, so it is the cheapest check:
+
+   ```
+   qshield launch-experiment configs/experiments/round1/mdeberta.yaml --dry-run
+   ```
+
+3. Smoke run: one epoch on the LLM smoke dataset. It checks the GPU image, the S3 input and the ONNX export before
+   the real runs. `--dataset-version` and `--epochs` override the config for this launch only:
+
+   ```
+   qshield launch-experiment configs/experiments/round1/mdeberta.yaml --dataset-version smoke-llm-1 --epochs 1 --wait --allow-dirty
+   ```
+
+   The preflight runs inside the launch. It checks the instance quota, the image and the input prefixes, and it
+   refuses before anything is created if one of them fails.
+
+4. Sweep the whole round:
+
+   ```
+   qshield sweep configs/experiments/round1 --wait --poll-s 60 --allow-dirty
+   ```
+
+   The sweep launches each config on the first instance type in its `job.instance_types` that has a free quota.
+   Configs that do not fit wait and launch when a slot frees (`--wait`). Without `--wait` the sweep submits what fits
+   and stops. It prints a table (name, job, instance, status) and writes the same rows to `data/sweeps/<UTC>.json`.
+   `not launched` means no free quota in the region, or the instance type is not offered. `rejected` names the
+   preflight problem.
+
+5. Bench the trained models. Pass the training job names printed by the launches (`submitted qs-...`), one per model.
+   Each job becomes an input channel, and the report of each model is named after its training job:
+
+   ```
+   qshield bench-launch qs-mdeberta-round1-20261206-101010 qs-xlmr-round1-20261206-101500 --dataset-version v1 --wait --allow-dirty
+   ```
+
+   The reports land in `s3://<bucket>/benchmarks/<training job>.json`. Check a job with `qshield jobs status <job>`.
+
+6. Stop MLflow when the runs are finished: `qshield mlflow stop`.
+
+### Relaunching after an ONNX export failure
+
+The export runs after the last epoch, when the weights are already published. A failure there leaves the job
+`Failed`, but its checkpoints stay in `s3://<bucket>/runs/<job>/checkpoints/`, with the best weights and the MLflow
+run id. Do not retrain. Relaunch from those checkpoints:
+
+```
+qshield launch-experiment configs/experiments/round1/mdeberta.yaml --resume-from <failed job> --wait --allow-dirty
+```
+
+The new job restores the last checkpoint. Every epoch that already finished is skipped, the best weights are published
+again, and the ONNX export runs. The new job logs into the same MLflow run. Its outputs are under `runs/<new job>/`,
+so bench it by the new job name. `--resume-from` is refused when the old job left no checkpoints. Pass the same
+`--dataset-version` and `--epochs` as the failed job, or the resumed run follows different settings.
+
+### Notes
+
+- A spot interruption is not a relaunch. SageMaker restarts the same job from its checkpoints by itself.
+- Each `launch-experiment` runs the same preflight as `qshield launch`. `qshield aws check` covers job YAML files only.
+
 ## Local smoke run
 
 The smoke build uses the committed fixtures and needs no AWS access. It writes `data/smoke-1/stats.json`:

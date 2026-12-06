@@ -68,3 +68,20 @@ def load_experiment(path: str | Path) -> ExperimentConfig:
     if cfg.head not in HEADS:
         raise ValueError(f"head must be one of {list(HEADS)}, got {cfg.head!r}")
     return cfg
+
+
+def apply_overrides(
+    cfg: ExperimentConfig, *, dataset_version: str | None = None, epochs: int | None = None
+) -> ExperimentConfig:
+    """``cfg`` with ``dataset_version`` and/or ``train.epochs`` replaced. ``epochs`` is only meaningful for the hf family,
+    whose trainer reads ``train.epochs``; it raises ``ValueError`` for any other family."""
+    changes: dict[str, Any] = {}
+    if dataset_version is not None:
+        changes["dataset_version"] = dataset_version
+    if epochs is not None:
+        if cfg.family != "hf":
+            raise ValueError(f"epochs applies to the hf family only, not {cfg.family!r}")
+        if epochs < 1:
+            raise ValueError(f"epochs must be at least 1, got {epochs}")
+        changes["train"] = {**cfg.train, "epochs": epochs}
+    return dataclasses.replace(cfg, **changes) if changes else cfg

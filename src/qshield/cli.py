@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import random
 import subprocess
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -24,6 +27,8 @@ from qshield.aws.jobs import (
     describe_job,
     launch,
     preflight,
+    quota_name_for,
+    resolve_command,
 )
 from qshield.aws.secrets import SecretError, get_hf_token
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
@@ -48,6 +53,17 @@ from qshield.data.schema import read_jsonl, text_hash
 from qshield.data.unlabeled import build_unlabeled, source_version, write_unlabeled_stats
 from qshield.eval.regression import load_cases, run_regression
 from qshield.rules.engine import apply_rules
+from qshield.train.config import ExperimentConfig, apply_overrides, load_experiment
+from qshield.train.launch import (
+    BENCH_INSTANCE,
+    DEFAULT_DATASET_VERSION,
+    bench_spec,
+    job_spec_for,
+    quota_values,
+    run_sweep,
+    running_counts,
+    sweep_record,
+)
 from qshield.train.registry import load_predictor
 from qshield.train.runner import run_training
 
@@ -312,10 +328,24 @@ def train_cmd(
     checkpoints: Path = typer.Option(
         ..., "--checkpoints", help="Checkpoint directory. Holds the MLflow run id, so a restart resumes the run."
     ),
+    dataset_version: str | None = typer.Option(
+        None, "--dataset-version", help="Override dataset_version from CONFIG (set by launch-experiment)."
+    ),
+    epochs: int | None = typer.Option(
+        None, "--epochs", min=1, help="Override train.epochs from CONFIG; hf family only (set by launch-experiment)."
+    ),
 ) -> None:
     """Train the experiment described by CONFIG and write its model directory."""
     try:
-        run_training(config, data, out, checkpoints, settings=_optional_settings())
+        run_training(
+            config,
+            data,
+            out,
+            checkpoints,
+            settings=_optional_settings(),
+            dataset_version=dataset_version,
+            epochs=epochs,
+        )
     except (ValueError, FileNotFoundError, *_CLI_ERRORS) as exc:
         _fail(exc)
     typer.echo(f"wrote {out}")
@@ -389,6 +419,168 @@ def launch_cmd(
         typer.echo(f"ran {spec.name} locally")
     else:
         typer.echo(f"submitted {result}")
+
+
+def _container_config_path(path: Path) -> str:
+    """CONFIG as the container sees it. The image holds a copy of the repo's ``configs/`` directory and no other config."""
+    try:
+        rel = path.resolve().relative_to(Path.cwd().resolve())
+    except ValueError:
+        rel = None
+    if rel is None or not rel.parts or rel.parts[0] != "configs":
+        raise ValueError(f"{path} must be a file under configs/ of this repo: the image holds only that copy")
+    return rel.as_posix()
+
+
+def _pick_instance(cfg: ExperimentConfig, instance_type: str | None) -> str:
+    if instance_type is None:
+        return cfg.job.instance_types[0]
+    if instance_type not in cfg.job.instance_types:
+        allowed = ", ".join(cfg.job.instance_types)
+        raise ValueError(f"{instance_type} is not in job.instance_types of {cfg.name} ({allowed})")
+    return instance_type
+
+
+def _experiment_files(paths: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            files.extend(sorted(path.glob("*.yaml")))
+        elif path.is_file():
+            files.append(path)
+        else:
+            raise ValueError(f"no experiment file or directory at {path}")
+    if not files:
+        raise ValueError("no experiment configs found")
+    return files
+
+
+def _print_spec(spec: JobSpec) -> None:
+    typer.echo(f"name {spec.name}: kind {spec.kind}, image {spec.image}, instance {spec.instance_type}, spot {spec.spot}")
+    typer.echo(f"dataset {spec.dataset_version}, max runtime {spec.max_runtime_s} s, volume {spec.volume_gb} GB")
+    typer.echo("command: " + " ".join(["qshield", *resolve_command(spec)]))
+
+
+def _print_table(rows: list[Any]) -> None:
+    table = [("name", "job", "instance", "status")]
+    table += [(row.name, row.job or "-", row.instance or "-", row.status) for row in rows]
+    widths = [max(len(str(line[i])) for line in table) for i in range(4)]
+    for line in table:
+        typer.echo("  ".join(str(value).ljust(width) for value, width in zip(line, widths)).rstrip())
+
+
+@app.command("launch-experiment")
+def launch_experiment_cmd(
+    config: Path,
+    instance_type: str | None = typer.Option(
+        None, "--instance-type", help="One of job.instance_types in CONFIG (default: the first)."
+    ),
+    dataset_version: str | None = typer.Option(
+        None, "--dataset-version", help="Train on this dataset version instead of the one in CONFIG."
+    ),
+    epochs: int | None = typer.Option(None, "--epochs", min=1, help="Override train.epochs (hf family only)."),
+    resume_from: str | None = typer.Option(
+        None,
+        "--resume-from",
+        help="Restore the checkpoints of this earlier training job, for example after an ONNX export failure.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Validate CONFIG and print the job spec. No AWS call."),
+    wait: bool = typer.Option(False, "--wait", help="Poll every 30 s and print status changes until the job ends."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Tag a dirty tree as <sha>-dirty."),
+) -> None:
+    """Submit one SageMaker training job for the experiment CONFIG, or check it with --dry-run."""
+    try:
+        cfg = apply_overrides(load_experiment(config), dataset_version=dataset_version, epochs=epochs)
+        instance = _pick_instance(cfg, instance_type)
+        spec = job_spec_for(
+            cfg, _container_config_path(config), instance, dataset_version=dataset_version, epochs=epochs
+        )
+        JobSpec.from_mapping(dataclasses.asdict(spec), str(config))
+        if dry_run:
+            _print_spec(spec)
+            typer.echo("dry run: nothing submitted, no AWS call made")
+            return
+        settings = AwsSettings.load()
+        tag = image_mod.image_tag(allow_dirty)
+        name = launch(
+            spec, settings, wait=wait, tag=tag, checkpoints_from=resume_from, echo=typer.echo
+        )
+    except (ValueError, *_CLI_ERRORS) as exc:
+        _fail(exc)
+    typer.echo(f"submitted {name}")
+
+
+@app.command("sweep")
+def sweep_cmd(
+    paths: list[Path] = typer.Argument(..., help="Experiment YAML files, or directories of them."),
+    wait: bool = typer.Option(False, "--wait", help="Keep polling and launch queued experiments as quota frees up."),
+    poll_s: int = typer.Option(60, "--poll-s", min=1, help="Seconds between polls with --wait."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Tag a dirty tree as <sha>-dirty."),
+) -> None:
+    """Launch the experiments in PATHS on the quotas they fit and queue the rest. Writes data/sweeps/<UTC>.json."""
+    started = datetime.now(UTC)
+    try:
+        files = _experiment_files(paths)
+        configs = {path: load_experiment(path) for path in files}
+        names = [cfg.name for cfg in configs.values()]
+        if len(set(names)) != len(names):
+            raise ValueError(f"experiment names must be unique across the sweep: {sorted(names)}")
+        containers = {cfg.name: _container_config_path(path) for path, cfg in configs.items()}
+        settings = AwsSettings.load()
+        session = settings.session()
+        sm = session.client("sagemaker", region_name=settings.region)
+        quota_client = session.client("service-quotas", region_name=settings.region)
+        tag = image_mod.image_tag(allow_dirty)
+        keys = sorted({quota_name_for(t, "training", cfg.job.spot) for cfg in configs.values() for t in cfg.job.instance_types})
+        rows = run_sweep(
+            list(configs.values()),
+            quotas=quota_values(quota_client, keys),
+            running=running_counts(sm),
+            launch_one=lambda cfg, instance: launch(
+                job_spec_for(cfg, containers[cfg.name], instance),
+                settings,
+                sm=sm,
+                quotas=quota_client,
+                tag=tag,
+                echo=typer.echo,
+            ),
+            describe=lambda job: describe_job(job, sm).status,
+            wait=wait,
+            poll_s=poll_s,
+            sleep=time.sleep,
+            echo=typer.echo,
+        )
+    except (ValueError, *_CLI_ERRORS) as exc:
+        _fail(exc)
+    out = Path("data") / "sweeps" / f"{started:%Y%m%dT%H%M%SZ}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(sweep_record(rows, wait=wait, now=started), indent=2), encoding="utf-8")
+    _print_table(rows)
+    typer.echo(f"wrote {out}")
+
+
+@app.command("bench-launch")
+def bench_launch_cmd(
+    jobs: list[str] = typer.Argument(..., help="Training job names, one per model (each becomes a run:<job> input)."),
+    instance: str = typer.Option(BENCH_INSTANCE, "--instance", help="Processing instance type."),
+    dataset_version: str = typer.Option(
+        DEFAULT_DATASET_VERSION, "--dataset-version", help="Dataset whose test_realistic split is scored."
+    ),
+    wait: bool = typer.Option(False, "--wait", help="Poll every 30 s and print status changes until the job ends."),
+    allow_dirty: bool = typer.Option(False, "--allow-dirty", help="Tag a dirty tree as <sha>-dirty."),
+) -> None:
+    """Submit one benchmark processing job over the models of JOBS. Reports land in s3://<bucket>/benchmarks/."""
+    try:
+        if len(set(jobs)) != len(jobs):
+            raise ValueError("each training job may be listed once: two channels would give one report name")
+        spec = bench_spec(jobs, instance_type=instance, dataset_version=dataset_version)
+        JobSpec.from_mapping(dataclasses.asdict(spec), "bench-launch")
+        settings = AwsSettings.load()
+        tag = image_mod.image_tag(allow_dirty)
+        name = launch(spec, settings, wait=wait, tag=tag, echo=typer.echo)
+    except (ValueError, *_CLI_ERRORS) as exc:
+        _fail(exc)
+    typer.echo(f"submitted {name}")
 
 
 @jobs_app.command("status")

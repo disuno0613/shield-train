@@ -390,8 +390,18 @@ def _remote_output(alias: str, s: AwsSettings) -> str:
 # Requests
 
 
-def build_request(spec: JobSpec, s: AwsSettings, image_uri: str, now: datetime) -> dict[str, Any]:
+def build_request(
+    spec: JobSpec,
+    s: AwsSettings,
+    image_uri: str,
+    now: datetime,
+    *,
+    checkpoints_from: str | None = None,
+) -> dict[str, Any]:
     """Keyword arguments for ``create_processing_job`` or ``create_training_job``. Never contains a token.
+
+    ``checkpoints_from`` (training only) names an earlier training job whose checkpoints this job restores: SageMaker
+    downloads ``runs/<job>/checkpoints/`` to ``/opt/ml/checkpoints`` at start, so the trainer resumes from them.
 
     Raises ``TokenInSpecError`` if the spec carries a credential, whether or not preflight ran.
     """
@@ -401,6 +411,13 @@ def build_request(spec: JobSpec, s: AwsSettings, image_uri: str, now: datetime) 
     if not s.role_arn:
         raise SettingsError("role_arn is not set: run qshield aws sync-outputs")
     name = job_name(spec, now)
+    checkpoint_job = name
+    if checkpoints_from is not None:
+        if spec.kind != "training":
+            raise JobSpecError("checkpoints_from is only allowed for training jobs")
+        if not _JOB_NAME_RE.fullmatch(checkpoints_from):
+            raise JobSpecError(f"checkpoints_from {checkpoints_from!r} is not a job name")
+        checkpoint_job = checkpoints_from
     bucket = _bucket(s)
     entrypoint = ["qshield", *resolve_command(spec, s)]
     git_sha = image_uri.rsplit(":", 1)[-1]
@@ -481,7 +498,7 @@ def build_request(spec: JobSpec, s: AwsSettings, image_uri: str, now: datetime) 
         "StoppingCondition": stopping,
         "OutputDataConfig": {"S3OutputPath": f"s3://{bucket}/runs/{name}/"},
         "CheckpointConfig": {
-            "S3Uri": f"s3://{bucket}/runs/{name}/checkpoints/",
+            "S3Uri": f"s3://{bucket}/runs/{checkpoint_job}/checkpoints/",
             "LocalPath": "/opt/ml/checkpoints",
         },
         "EnableManagedSpotTraining": spec.spot,
@@ -510,11 +527,16 @@ def build_request(spec: JobSpec, s: AwsSettings, image_uri: str, now: datetime) 
 
 
 def quota_name(spec: JobSpec) -> str:
-    if spec.kind == "processing":
-        return f"{spec.instance_type} for processing job usage"
-    if spec.spot:
-        return f"{spec.instance_type} for spot training job usage"
-    return f"{spec.instance_type} for training job usage"
+    return quota_name_for(spec.instance_type, spec.kind, spec.spot)
+
+
+def quota_name_for(instance_type: str, kind: str, spot: bool) -> str:
+    """The Service Quotas name that limits ``kind`` jobs on ``instance_type`` (spot training has its own quota)."""
+    if kind == "processing":
+        return f"{instance_type} for processing job usage"
+    if spot:
+        return f"{instance_type} for spot training job usage"
+    return f"{instance_type} for training job usage"
 
 
 def _find_quota(quotas: Any, name: str) -> float | None:
@@ -558,6 +580,21 @@ def _empty_input_problems(spec: JobSpec, s: AwsSettings, s3: Any) -> list[str]:
                 hint = f"publish dataset {alias.split(':', 1)[-1]} first"
             problems.append(f"input {name} ({alias}) has no objects under s3://{bucket}/{prefix}: {hint}")
     return problems
+
+
+def resume_problems(job: str, s: AwsSettings, s3: Any = None) -> list[str]:
+    """One problem when the training job ``job`` left no checkpoints in S3, so a resumed launch would start over."""
+    if not _JOB_NAME_RE.fullmatch(job):
+        return [f"checkpoints_from {job!r} is not a job name"]
+    client = s3 if s3 is not None else s.session().client("s3")
+    prefix = f"runs/{job}/checkpoints/"
+    listed = client.list_objects_v2(Bucket=_bucket(s), Prefix=prefix, MaxKeys=1)
+    if listed.get("KeyCount", 0) == 0:
+        return [
+            f"no checkpoints under s3://{_bucket(s)}/{prefix}: the job must have checkpointed to resume it; "
+            f"check qshield jobs status {job}"
+        ]
+    return []
 
 
 def preflight(
@@ -626,27 +663,33 @@ def launch(
     now: datetime | None = None,
     sleep: Callable[[float], Any] = time.sleep,
     echo: Callable[[str], Any] = print,
+    checkpoints_from: str | None = None,
 ) -> str:
     """Submit ``spec`` as a SageMaker job and return its name, or run it locally and return ``"local"``.
 
     Remote launches run ``preflight`` first and raise ``PreflightError`` listing every problem, before any create call.
     ``tag`` is the image tag (``image_tag(allow_dirty)``); it is computed from git when not given.
+    ``checkpoints_from`` resumes from an earlier training job's checkpoints (see ``build_request``).
     """
     if local:
         run(["qshield", *resolve_command(spec, local=True)], check=True)
         return "local"
     if s is None:
         raise SettingsError("AWS settings are required to launch a remote job")
+    if checkpoints_from is not None and spec.kind != "training":
+        raise JobSpecError("checkpoints_from is only allowed for training jobs")
 
     client = sm if sm is not None else s.session().client("sagemaker", region_name=s.region)
     tag = tag if tag is not None else image_tag(False)
     problems = preflight(spec, s, tag=tag, sm=client, quotas=quotas, ecr=ecr, s3=s3)
+    if checkpoints_from is not None:
+        problems.extend(resume_problems(checkpoints_from, s, s3))
     if problems:
         raise PreflightError(problems)
 
     now = now if now is not None else datetime.now(UTC)
     name = job_name(spec, now)
-    request = build_request(spec, s, image_uri(spec, s, tag), now)
+    request = build_request(spec, s, image_uri(spec, s, tag), now, checkpoints_from=checkpoints_from)
     if spec.kind == "processing":
         client.create_processing_job(**request)
     else:
