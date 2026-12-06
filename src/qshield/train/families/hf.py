@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import random
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,7 @@ WEIGHTS_FILE = "model.safetensors"
 TAGGER_FILE = "tagger.json"
 CKPT_SUBDIR = "last"
 CKPT_FILE = "state.pt"
+BEST_SUBDIR = "best"
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +316,30 @@ def _save_model(model_dir: Path, tagger: TokenTagger, tokenizer: Any, name: str)
     (model_dir / TAGGER_FILE).write_text(json.dumps(info, indent=2), encoding="utf-8")
 
 
+def _store_best(ckpt_dir: Path, tagger: TokenTagger, tokenizer: Any, name: str) -> None:
+    """Persist the best-dev weights under ``ckpt_dir/best``, replacing the previous best atomically. A spot restart
+    gets a fresh ``model_dir`` but keeps ``ckpt_dir``, so the best weights must live there too."""
+    best = ckpt_dir / BEST_SUBDIR
+    staging = ckpt_dir / (BEST_SUBDIR + ".tmp")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    _save_model(staging, tagger, tokenizer, name)
+    shutil.rmtree(best, ignore_errors=True)
+    os.replace(staging, best)
+
+
+def _publish_best(ckpt_dir: Path, model_dir: Path) -> None:
+    """Copy ``ckpt_dir/best`` into ``model_dir``. Called on every exit path of ``train``, including a resume that
+    skips the epoch loop. Without a best copy and without weights in ``model_dir``, raise rather than leave a model
+    directory that cannot be loaded."""
+    best = ckpt_dir / BEST_SUBDIR
+    if not best.is_dir():
+        if (model_dir / WEIGHTS_FILE).is_file():
+            return
+        raise RuntimeError(f"no best weights in {best} to publish to {model_dir}")
+    shutil.copytree(best, model_dir, dirs_exist_ok=True)
+
+
 def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Path) -> None:
     """Fine-tune ``cfg.model["name"]`` on ``train``, early-stop on ``dev/f1_micro`` and save the best weights."""
     hp = _hyper(cfg.train)
@@ -340,7 +366,8 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
     train_sets = [allowed_tags(ex) for ex in train_ex]
     dev_encs = [align(ex.tokens, tokenizer, max_length) for ex in dev_ex]
     dev_lengths = [len(ex.tokens) for ex in dev_ex]
-    logger.info("dev/kk_unk_rate=%s", _format_rate(_kk_unk_rate(dev_ex, dev_encs, tokenizer.unk_token_id)))
+    kk_rate = _kk_unk_rate(dev_ex, dev_encs, tokenizer.unk_token_id)
+    logger.info("dev/kk_unk_rate=%s", _format_rate(kk_rate))
 
     head_params = [p for n, p in tagger.named_parameters() if not n.startswith("encoder.")]
     opt = torch.optim.AdamW(
@@ -368,6 +395,8 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
     max_norm = float(hp["max_grad_norm"])
     params = [p for p in tagger.parameters() if p.requires_grad]
     for epoch in range(start_epoch + 1, epochs + 1):
+        if bad >= patience:  # a resumed run that had already early-stopped trains nothing more
+            break
         tagger.train()
         order = list(range(len(train_ex)))
         random.Random(cfg.seed + epoch).shuffle(order)
@@ -399,7 +428,7 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
         f1 = split_metrics(DEV_SPLIT, dev_ex, dev_tags).get(f"{DEV_SPLIT}/f1_micro", 0.0)
         if f1 > best:
             best, bad = f1, 0
-            _save_model(model_dir, tagger, tokenizer, name)
+            _store_best(ckpt_dir, tagger, tokenizer, name)
         else:
             bad += 1
         logger.info("epoch %d/%d train/loss=%.4f dev/f1_micro=%.4f", epoch, epochs, mean_loss, f1)
@@ -407,6 +436,10 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
         if bad >= patience:
             logger.info("early stop after epoch %d (no dev/f1_micro gain for %d epochs)", epoch, bad)
             break
+
+    _publish_best(ckpt_dir, model_dir)
+    metrics = {} if kk_rate is None else {"dev/kk_unk_rate": kk_rate}
+    (model_dir / registry.TRAIN_METRICS_FILE).write_text(json.dumps(metrics, sort_keys=True), encoding="utf-8")
 
 
 def _step(opt: torch.optim.Optimizer, sched: Any, params: list[nn.Parameter], max_norm: float) -> None:

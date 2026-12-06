@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from qshield.train.config import ExperimentConfig
 
 META_NAME = "qshield_model.json"
+# Optional metrics a family computes during training (for example hf's dev/kk_unk_rate). The runner merges them into
+# metrics.json. A family that writes nothing contributes nothing.
+TRAIN_METRICS_FILE = "train_metrics.json"
 
 # family name -> module path. Each module provides ``train(cfg, data_root, model_dir, ckpt_dir)`` and
 # ``load(model_dir) -> Predictor``.

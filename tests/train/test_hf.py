@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
 from pathlib import Path
 
 import pytest
+import torch
 import yaml
 
+from qshield.labels import BIO_TAGS
 from qshield.train import registry, runner
 from qshield.train.families import hf
 from tests.train.hf_helpers import tiny_backbone
@@ -193,3 +196,68 @@ def test_round1_configs_load():
         assert cfg.job.instance_types == ["ml.g6.xlarge", "ml.g5.xlarge", "ml.g6e.xlarge"]
         if name in ("mdeberta", "xlmr", "mmbert-base"):
             assert cfg.train["batch_size"] == 16 and cfg.train["grad_accum"] == 2
+
+
+def _assert_loadable(model_dir: Path) -> None:
+    """The model directory loads and tags a two-word sentence with valid BIO tags."""
+    out = registry.load_predictor(model_dir).predict([["a", "b"]])
+    assert len(out[0]) == 2
+    assert set(out[0]) <= set(BIO_TAGS)
+
+
+def test_allowed_rejects_empty_allowed_set():
+    """A labelled token with an empty allowed set would give a silent ~1e4 loss, so it must raise."""
+    logits = torch.zeros(1, 1, len(BIO_TAGS))
+    enc = hf.Encoded(input_ids=[1, 2], attention_mask=[1, 1], first_subword=[0])
+    compact = hf._compact(logits, [enc])
+    with pytest.raises(ValueError, match="empty allowed"):
+        hf._allowed([[frozenset()]], compact)
+
+
+def test_hf_writes_kk_unk_rate_to_metrics(tiny_dataset, backbone, tmp_path):
+    """dev/kk_unk_rate reaches metrics.json through the family's train_metrics.json."""
+    model_dir = tmp_path / "model"
+    runner.run_training(_write_config(tmp_path, backbone, epochs=1), tiny_dataset, model_dir, tmp_path / "ckpt")
+
+    metrics = json.loads((model_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert 0.0 <= metrics["dev/kk_unk_rate"] <= 1.0
+
+
+def _constant_f1(monkeypatch) -> None:
+    """Every dev evaluation returns the same f1, so no epoch after the first improves."""
+    monkeypatch.setattr(hf, "split_metrics", lambda split, examples, tags: {f"{split}/f1_micro": 0.5})
+
+
+def test_resume_fresh_model_dir_without_improvement(tiny_dataset, backbone, tmp_path, monkeypatch, caplog):
+    """Spot restart with a fresh model_dir and no further dev gain: the best weights come from ckpt_dir/best, the
+    fresh model_dir is loadable, and a resume that already early-stopped trains no more epochs."""
+    _constant_f1(monkeypatch)
+    ckpt_dir = tmp_path / "ckpt"
+    runner.run_training(_write_config(tmp_path, backbone, epochs=1), tiny_dataset, tmp_path / "model_a", ckpt_dir)
+    assert (ckpt_dir / hf.BEST_SUBDIR / "model.safetensors").is_file()
+
+    # Epochs 2 and 3 do not improve, so the run early-stops after epoch 3 (patience 2).
+    fresh = tmp_path / "model_b"
+    runner.run_training(_write_config(tmp_path, backbone, epochs=3), tiny_dataset, fresh, ckpt_dir)
+    assert (fresh / "model.safetensors").is_file()
+    _assert_loadable(fresh)
+
+    # The checkpoint already early-stopped at epoch 3, so a longer resume must not train epoch 4.
+    caplog.clear()
+    again = tmp_path / "model_c"
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        runner.run_training(_write_config(tmp_path, backbone, epochs=5, name="hf-smoke-c"), tiny_dataset, again,
+                            ckpt_dir)
+    assert "epoch 4/5" not in caplog.text
+    _assert_loadable(again)
+
+
+def test_resume_past_last_epoch_publishes_best(tiny_dataset, backbone, tmp_path):
+    """A checkpoint already at the last epoch trains nothing, yet a fresh model_dir still gets loadable weights."""
+    ckpt_dir = tmp_path / "ckpt"
+    runner.run_training(_write_config(tmp_path, backbone, epochs=2), tiny_dataset, tmp_path / "model_a", ckpt_dir)
+
+    fresh = tmp_path / "model_b"
+    runner.run_training(_write_config(tmp_path, backbone, epochs=2), tiny_dataset, fresh, ckpt_dir)
+    assert (fresh / "model.safetensors").is_file()
+    _assert_loadable(fresh)

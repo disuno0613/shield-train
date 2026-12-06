@@ -61,6 +61,9 @@ def run_training(
         registry.family_module(cfg.family).train(cfg, data_root, model_dir, ckpt_dir)
         registry.write_model_meta(model_dir, cfg)
         metrics, confusion = _evaluate(data_root, registry.load_predictor(model_dir))
+        extra_path = model_dir / registry.TRAIN_METRICS_FILE
+        if extra_path.is_file():
+            metrics.update(json.loads(extra_path.read_text(encoding="utf-8")))
 
         (model_dir / METRICS_FILE).write_text(json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8")
         (model_dir / CONFUSION_FILE).write_text(json.dumps(confusion, indent=2, sort_keys=True), encoding="utf-8")
