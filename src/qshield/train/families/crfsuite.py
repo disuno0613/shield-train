@@ -4,21 +4,30 @@
 ``c2_grid`` and keeps the pair with the best ``dev/f1_micro`` (ties go to the earlier grid point), then refits on train
 with that pair. The perceptron has no grid. The model is saved as ``model_dir/crf.crfsuite``.
 
-``model.n_jobs`` (default 1) fits grid points in parallel worker processes. The selected pair does not depend on it.
+``model.n_jobs`` (default 1) fits grid points in parallel worker processes (forkserver, else spawn). The selected pair
+does not depend on it. On a worker failure, queued fits are cancelled and the error is re-raised.
 
 Checkpoints (``ckpt_dir``, optional): every grid fit writes ``grid/c1=..._c2=.../model.crfsuite`` and then
-``result.json``. The JSON is written last, so it marks a finished fit. A result is reused only when its c1, c2,
-max_iterations and seed match the config. The refit writes ``refit/`` the same way. A restarted run skips finished
-fits. ``model.resources_dir`` (default ``resources``, relative to the working directory) holds the gazetteers.
+``result.json``. The JSON is written last, so it marks a finished fit. A result is reused only when its fingerprint and
+its c1, c2, max_iterations and seed match. The fingerprint covers every input the fit depends on (see ``_fingerprint``),
+so a changed split, gazetteer, feature code or algorithm setting refits. ``n_jobs`` and the grid lists are not part of
+it. The refit writes ``refit/`` the same way. ``model.resources_dir`` (default ``resources``, relative to the working
+directory) holds the gazetteers.
+
+Note (pre-existing, unchanged): CRF training uses only ``ex.tags`` and ignores ``annotated_labels`` partial sets. The
+builder's prefilter (ruling R27) removes the sentences where this would matter.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import logging
+import multiprocessing
 import os
 import shutil
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -29,6 +38,7 @@ from sklearn_crfsuite import CRF
 
 from qshield.data.schema import Example
 from qshield.eval.metrics import split_metrics
+from qshield.train import features as features_module
 from qshield.train import registry
 from qshield.train.config import ExperimentConfig
 from qshield.train.data import load_split
@@ -47,6 +57,10 @@ REFIT_DIR = "refit"
 GRID_MODEL = "model.crfsuite"
 RESULT_FILE = "result.json"
 BEST_FILE = "best.json"
+# Bump when the meaning of the features changes without a change to features.py's bytes.
+FEATURES_VERSION = "1"
+# Model keys that only choose grid points or set parallelism; they do not change any single fit.
+FINGERPRINT_EXCLUDED: frozenset[str] = frozenset({"n_jobs", "c1_grid", "c2_grid"})
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +106,53 @@ def _dev_f1(crf: CRF, dev: list[Example], dev_features: list[list[dict[str, obje
     return split_metrics(DEV_SPLIT, dev, pred).get(f"{DEV_SPLIT}/f1_micro", 0.0)
 
 
+def _fingerprint(model: dict[str, Any], data_root: Path, resources: str, algorithm: str,
+                 max_iterations: int) -> str:
+    """Hash of every input a grid fit depends on. A stored result is reused only when this matches.
+
+    Covers: ``FEATURES_VERSION`` and the source bytes of ``features.py``; ``algorithm``, ``max_iterations`` and the
+    model keys except ``FINGERPRINT_EXCLUDED``; for train and dev, the file bytes, the example count and the label set;
+    every file under ``resources_dir`` (its relative path and bytes).
+    """
+    h = hashlib.sha256()
+    h.update(f"features_version={FEATURES_VERSION}\n".encode())
+    h.update(hashlib.sha256(Path(features_module.__file__).read_bytes()).digest())
+    settings = {
+        "algorithm": algorithm,
+        "max_iterations": max_iterations,
+        "model": {k: v for k, v in model.items() if k not in FINGERPRINT_EXCLUDED},
+    }
+    h.update(json.dumps(settings, sort_keys=True, default=str).encode())
+    for split in (TRAIN_SPLIT, DEV_SPLIT):
+        examples = load_split(data_root, split)
+        labels = sorted({tag for ex in examples for tag in ex.tags})
+        h.update(f"{split} n={len(examples)} labels={labels}\n".encode())
+        h.update(hashlib.sha256((data_root / f"{split}.jsonl").read_bytes()).digest())
+    root = Path(resources)
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        h.update(str(path.relative_to(root)).encode())
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def _peak_rss_mb() -> float | None:
+    """Peak resident memory of this process so far, in MB. None where the ``resource`` module is missing (Windows)."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":  # macOS reports bytes; Linux reports kilobytes
+        return round(peak / (1024 * 1024), 1)
+    return round(peak / 1024, 1)
+
+
+def _mp_context():
+    """forkserver where available, else spawn. The parent runs MLflow threads, so a plain fork is unsafe."""
+    methods = multiprocessing.get_all_start_methods()
+    return multiprocessing.get_context("forkserver" if "forkserver" in methods else "spawn")
+
+
 def _write_json_atomic(path: Path, record: dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
@@ -132,11 +193,18 @@ class _Point:
     c2: float
     max_iterations: int
     seed: int
+    fingerprint: str
     ckpt_dir: str | None
 
 
 def _point_params(point: _Point) -> dict[str, Any]:
-    return {"c1": point.c1, "c2": point.c2, "max_iterations": point.max_iterations, "seed": point.seed}
+    return {
+        "c1": point.c1,
+        "c2": point.c2,
+        "max_iterations": point.max_iterations,
+        "seed": point.seed,
+        "fingerprint": point.fingerprint,
+    }
 
 
 def _fit_point(point: _Point) -> dict[str, Any]:
@@ -169,6 +237,7 @@ def _fit_point(point: _Point) -> dict[str, Any]:
         "dev/f1_micro": _dev_f1(crf, dev, x_dev),
         "fit_seconds": round(time.monotonic() - started, 3),
         "iterations": len(crf.training_log_.iterations) if crf.training_log_ is not None else None,
+        "peak_rss_mb": _peak_rss_mb(),
     }
     if directory is not None:
         # result.json is written last: it is the marker that the model file is complete.
@@ -178,17 +247,20 @@ def _fit_point(point: _Point) -> dict[str, Any]:
 
 def _progress(done: int, total: int, record: dict[str, Any]) -> None:
     tag = "reused" if record["reused"] else f"time={record['fit_seconds']:.0f}s"
+    rss = record.get("peak_rss_mb")
+    rss_text = "n/a" if rss is None else f"{rss:.0f}MB"
     _say(
         f"[crf] fit {done}/{total} c1={record['c1']} c2={record['c2']} "
-        f"dev_f1={record['dev/f1_micro']:.4f} iters={record['iterations']} {tag}"
+        f"dev_f1={record['dev/f1_micro']:.4f} iters={record['iterations']} {tag} peak_rss={rss_text}"
     )
 
 
 def fit(cfg: ExperimentConfig, data_root: Path, model_path: Path, ckpt_dir: Path | None = None) -> CRF:
     """Train on ``train``, choosing the CRF (c1, c2) pair on ``dev``, and save the model to ``model_path``.
 
-    With ``ckpt_dir``, finished grid fits and the refit are checkpointed and reused on a rerun. Returns the fitted
-    model in memory. Its saved file has the same weights, so ``load`` reproduces its predictions.
+    With ``ckpt_dir``, finished grid fits and the refit are checkpointed and reused on a rerun, when their fingerprint
+    matches. Returns the fitted model in memory. Its saved file has the same weights, so ``load`` reproduces its
+    predictions.
     """
     model = cfg.model
     algorithm = _algorithm(model)
@@ -206,9 +278,10 @@ def fit(cfg: ExperimentConfig, data_root: Path, model_path: Path, ckpt_dir: Path
     c1_grid = _grid(model, "c1_grid", DEFAULT_C1)
     c2_grid = _grid(model, "c2_grid", DEFAULT_C2)
     n_jobs = _n_jobs(model)
+    fingerprint = _fingerprint(model, data_root, resources, algorithm, max_iterations)
     ckpt = None if ckpt_dir is None else str(ckpt_dir)
     points = [
-        _Point(str(data_root), resources, c1, c2, max_iterations, cfg.seed, ckpt)
+        _Point(str(data_root), resources, c1, c2, max_iterations, cfg.seed, fingerprint, ckpt)
         for c1, c2 in itertools.product(c1_grid, c2_grid)
     ]
     total = len(points)
@@ -219,12 +292,19 @@ def fit(cfg: ExperimentConfig, data_root: Path, model_path: Path, ckpt_dir: Path
             records[index] = _fit_point(point)
             _progress(index + 1, total, records[index])
     else:
-        with ProcessPoolExecutor(max_workers=min(n_jobs, total)) as pool:
+        pool = ProcessPoolExecutor(max_workers=min(n_jobs, total), mp_context=_mp_context())
+        try:
             futures = {pool.submit(_fit_point, point): index for index, point in enumerate(points)}
             for done, future in enumerate(as_completed(futures), start=1):
                 index = futures[future]
                 records[index] = future.result()
                 _progress(done, total, records[index])
+        except BaseException:
+            # Queued fits are dropped at once. Fits already running finish on their own; waiting for them would
+            # delay the failure by hours.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
 
     # Ties keep the earlier grid point, whatever the completion order was.
     best = records[0]
@@ -235,14 +315,14 @@ def fit(cfg: ExperimentConfig, data_root: Path, model_path: Path, ckpt_dir: Path
     if ckpt is not None:
         _write_json_atomic(Path(ckpt) / GRID_DIR / BEST_FILE, {
             "c1": c1, "c2": c2, "dev/f1_micro": best["dev/f1_micro"],
-            "max_iterations": max_iterations, "seed": cfg.seed,
+            "max_iterations": max_iterations, "seed": cfg.seed, "fingerprint": fingerprint,
         })
-    return _refit(cfg, data_root, model_path, gaz, c1, c2, max_iterations, ckpt)
+    return _refit(cfg, data_root, model_path, gaz, c1, c2, max_iterations, fingerprint, ckpt)
 
 
 def _refit(cfg: ExperimentConfig, data_root: Path, model_path: Path, gaz: Gazetteers, c1: float, c2: float,
-           max_iterations: int, ckpt: str | None) -> CRF:
-    params = {"c1": c1, "c2": c2, "max_iterations": max_iterations, "seed": cfg.seed}
+           max_iterations: int, fingerprint: str, ckpt: str | None) -> CRF:
+    params = {"c1": c1, "c2": c2, "max_iterations": max_iterations, "seed": cfg.seed, "fingerprint": fingerprint}
     refit_dir = None if ckpt is None else Path(ckpt) / REFIT_DIR
     _say(f"[crf] refit start c1={c1} c2={c2}")
     if refit_dir is not None:

@@ -310,7 +310,7 @@ Every job runs in SageMaker. Nothing is trained or benched on this machine.
 | MLflow Small | $0.886 per hour while it runs: start it before, stop it after |
 
 The CPU configs (`crf`, `perceptron`) set `job.spot: false` for round 1. The GPU configs are spot. The `crf` config runs on
-`ml.c7i.8xlarge` (64 GiB, for the 9 parallel fits); `perceptron` stays on `ml.c7i.4xlarge`.
+`ml.c7i.8xlarge` (64 GiB); `perceptron` stays on `ml.c7i.4xlarge`.
 
 `qshield sweep` reads the quotas and the training jobs that are `InProgress` or `Stopping` when it starts, then plans
 the slots from them. It does not reserve quota. A job that another user starts between two polls can take a slot, and
@@ -415,11 +415,15 @@ qshield launch-experiment configs/experiments/round1/crf.yaml --resume-from <fai
 
 Finished grid fits and a finished refit are skipped; only the missing fits run.
 
-`model.n_jobs` (default 1) fits the grid points in parallel worker processes. The `crf` config sets 9, the whole 3x3 grid
-in one wave, on `ml.c7i.8xlarge` (64 GiB). Each fit holds the whole train-split feature matrix (about 7 GiB), so peak
-memory grows with `n_jobs`; lower `n_jobs` before moving to a smaller instance. The
-selected pair is the same for any `n_jobs`: ties on dev F1 go to the earlier grid point. `perceptron` has no grid and
-does not use `n_jobs`.
+`model.n_jobs` (default 1) fits the grid points in parallel worker processes. The `crf` config sets 5: the 9 fits run as
+2 waves (5 + 4) on `ml.c7i.8xlarge` (64 GiB). Each fit holds the whole train-split feature matrix, so peak memory grows
+with `n_jobs`. The per-worker peak is not measured yet; each progress line reports `peak_rss`, so tune `n_jobs` from the
+first run's log. The selected pair is the same for any `n_jobs`: ties on dev F1 go to the earlier grid point.
+`perceptron` has no grid and does not use `n_jobs`.
+
+Changing the training data, a gazetteer file under `resources/`, the feature code, or the algorithm settings
+invalidates the checkpoints: a resumed run refits instead of reusing them. Changing `n_jobs` or the grid lists does not.
+A worker failure cancels the fits still queued; fits already running finish on their own.
 
 ### Notes
 

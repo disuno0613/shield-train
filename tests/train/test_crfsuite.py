@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -110,7 +113,7 @@ def test_shipped_configs_are_valid(name):
     if name == "crf":
         assert cfg.job.instance_types == ["ml.c7i.8xlarge"]
         assert cfg.model["algorithm"] == "lbfgs"
-        assert cfg.model["n_jobs"] == 9
+        assert cfg.model["n_jobs"] == 5
     else:
         assert cfg.job.instance_types == ["ml.c7i.4xlarge"]
         assert cfg.model["algorithm"] == "ap"
@@ -152,23 +155,32 @@ def fit_counter(monkeypatch):
     return calls
 
 
-def test_parallel_grid_selects_same_pair_as_sequential(tiny_dataset, tmp_path):
-    config = _write_grid(tmp_path, "par", {})
-    cfg = load_experiment(config)
+def _grid_scores(ckpt: Path) -> dict[tuple[float, float], float]:
+    """Every grid point's dev/f1_micro, read from its result.json."""
+    scores = {}
+    for path in (ckpt / "grid").glob("c1=*/result.json"):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        scores[(record["c1"], record["c2"])] = record["dev/f1_micro"]
+    return scores
+
+
+def test_parallel_grid_matches_sequential(tiny_dataset, tmp_path):
+    # Wide c1 spread so the dev scores differ between grid points; otherwise the comparison proves little.
+    grid = {"c1_grid": [0.001, 1.0], "c2_grid": [0.05]}
     seq_ckpt, par_ckpt = tmp_path / "seq", tmp_path / "par_ckpt"
 
-    crfsuite.fit(cfg, tiny_dataset, tmp_path / "seq.crfsuite", ckpt_dir=seq_ckpt)
-    par_cfg = load_experiment(_write_grid(tmp_path, "par2", {"n_jobs": 2}))
-    crfsuite.fit(par_cfg, tiny_dataset, tmp_path / "par.crfsuite", ckpt_dir=par_ckpt)
+    crfsuite.fit(load_experiment(_write_grid(tmp_path, "seq", grid)), tiny_dataset, tmp_path / "seq.crfsuite",
+                 ckpt_dir=seq_ckpt)
+    crfsuite.fit(load_experiment(_write_grid(tmp_path, "par", {**grid, "n_jobs": 2})), tiny_dataset,
+                 tmp_path / "par.crfsuite", ckpt_dir=par_ckpt)
 
+    seq_scores, par_scores = _grid_scores(seq_ckpt), _grid_scores(par_ckpt)
+    assert len(set(seq_scores.values())) > 1, "the grid must give different dev scores for this test to mean anything"
+    assert par_scores == seq_scores
     seq_best = json.loads((seq_ckpt / "grid" / "best.json").read_text(encoding="utf-8"))
     par_best = json.loads((par_ckpt / "grid" / "best.json").read_text(encoding="utf-8"))
     assert (par_best["c1"], par_best["c2"]) == (seq_best["c1"], seq_best["c2"])
     assert par_best["dev/f1_micro"] == seq_best["dev/f1_micro"]
-    for c1 in (0.1, 0.5):
-        seq = json.loads((seq_ckpt / "grid" / f"c1={c1}_c2=0.05" / "result.json").read_text(encoding="utf-8"))
-        par = json.loads((par_ckpt / "grid" / f"c1={c1}_c2=0.05" / "result.json").read_text(encoding="utf-8"))
-        assert par["dev/f1_micro"] == seq["dev/f1_micro"]
 
 
 @pytest.mark.parametrize("bad", [0, -1, 2.0, True, "4"])
@@ -253,3 +265,97 @@ def test_cli_train_prints_progress_lines(tiny_dataset, tmp_path, restore_qshield
     assert "[crf] fit 1/2 c1=0.1 c2=0.05" in result.output
     assert "[crf] fit 2/2 c1=0.5 c2=0.05" in result.output
     assert "[crf] refit done" in result.output
+
+
+def test_killed_fit_without_marker_is_refit(tiny_dataset, tmp_path, fit_counter):
+    cfg = load_experiment(_write_grid(tmp_path, "killed", {}))
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "m1.crfsuite", ckpt_dir=ckpt)
+    point = ckpt / "grid" / "c1=0.5_c2=0.05"
+    (point / "result.json").unlink()
+    (point / "model.crfsuite").write_bytes(b"partial model, killed mid-write")
+
+    fit_counter.clear()
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "m2.crfsuite", ckpt_dir=ckpt)
+
+    assert fit_counter == [0.5]
+
+
+def test_worker_failure_cancels_queued_fits(tiny_dataset, tmp_path, monkeypatch):
+    # Threads stand in for the worker processes, so the test can inject the failure in-process.
+    cfg = load_experiment(_write_grid(tmp_path, "fail", {
+        "c1_grid": [0.01, 0.1, 0.2, 0.3, 0.4, 0.5], "c2_grid": [0.05], "n_jobs": 2,
+    }))
+    calls = []
+
+    def failing_point(point):
+        calls.append(point.c1)
+        if len(calls) == 1:
+            raise RuntimeError("worker boom")
+        time.sleep(0.3)
+        return {}
+
+    monkeypatch.setattr(crfsuite, "_fit_point", failing_point)
+    monkeypatch.setattr(crfsuite, "ProcessPoolExecutor",
+                        lambda max_workers, mp_context=None: ThreadPoolExecutor(max_workers=max_workers))
+
+    with pytest.raises(RuntimeError, match="worker boom"):
+        crfsuite.fit(cfg, tiny_dataset, tmp_path / "m.crfsuite", ckpt_dir=tmp_path / "ckpt")
+
+    assert len(calls) < 6, "queued fits must not run after a worker failure"
+
+
+def test_changed_train_data_refits(tiny_dataset, tmp_path, fit_counter):
+    cfg = load_experiment(_write_grid(tmp_path, "fp_train", {}))
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "a.crfsuite", ckpt_dir=ckpt)
+    train_path = tiny_dataset / "train.jsonl"
+    original = train_path.read_bytes()
+    assert b"joined" in original
+    train_path.write_bytes(original.replace(b"joined", b"joins", 1))
+
+    fit_counter.clear()
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "b.crfsuite", ckpt_dir=ckpt)
+
+    assert len(fit_counter) == 3
+
+
+def test_changed_gazetteer_refits(tiny_dataset, tmp_path, fit_counter):
+    resources = tmp_path / "res"
+    shutil.copytree(RESOURCES, resources)
+    cfg = load_experiment(_write_grid(tmp_path, "fp_gaz", {"resources_dir": str(resources)}))
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "a.crfsuite", ckpt_dir=ckpt)
+    target = next(p for p in sorted(resources.rglob("*.txt")) if p.is_file())
+    target.write_text(target.read_text(encoding="utf-8") + "\nзаглушка\n", encoding="utf-8")
+
+    fit_counter.clear()
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "b.crfsuite", ckpt_dir=ckpt)
+
+    assert len(fit_counter) == 3
+
+
+def test_features_version_change_refits(tiny_dataset, tmp_path, fit_counter, monkeypatch):
+    cfg = load_experiment(_write_grid(tmp_path, "fp_feat", {}))
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "a.crfsuite", ckpt_dir=ckpt)
+    monkeypatch.setattr(crfsuite, "FEATURES_VERSION", "2")
+
+    fit_counter.clear()
+    crfsuite.fit(cfg, tiny_dataset, tmp_path / "b.crfsuite", ckpt_dir=ckpt)
+
+    assert len(fit_counter) == 3
+
+
+def test_n_jobs_change_reuses_checkpoints(tiny_dataset, tmp_path, caplog):
+    ckpt = tmp_path / "ckpt"
+    crfsuite.fit(load_experiment(_write_grid(tmp_path, "nj1", {})), tiny_dataset, tmp_path / "a.crfsuite",
+                 ckpt_dir=ckpt)
+
+    with caplog.at_level("INFO", logger="qshield.train.families.crfsuite"):
+        crfsuite.fit(load_experiment(_write_grid(tmp_path, "nj2", {"n_jobs": 2})), tiny_dataset,
+                     tmp_path / "b.crfsuite", ckpt_dir=ckpt)
+
+    # Two grid lines and the refit line, all reused.
+    assert caplog.text.count("reused") == 3
+    assert "time=" not in caplog.text
