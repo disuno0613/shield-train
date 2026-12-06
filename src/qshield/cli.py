@@ -26,6 +26,7 @@ from qshield.aws.jobs import (
     preflight,
 )
 from qshield.aws.secrets import SecretError, get_hf_token
+from qshield.bench.run import run_bench
 from qshield.aws.settings import DEFAULT_CONFIG, LOCAL_CONFIG_NAME, AwsSettings, SettingsError, sync_outputs
 from qshield.aws.storage import (
     init_cache,
@@ -335,6 +336,38 @@ def eval_regression(
     if failures:
         raise typer.Exit(1)
     typer.echo("all regression cases passed")
+
+
+def _int_list(text: str, what: str) -> list[int]:
+    try:
+        values = [int(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise ValueError(f"{what} must be comma-separated integers, got {text!r}") from None
+    if not values:
+        raise ValueError(f"{what} must not be empty")
+    return values
+
+
+@app.command("bench")
+def bench_cmd(
+    models: list[Path] = typer.Option(
+        ..., "--models", help="Directory with model.tar.gz files, searched recursively. Repeat for more directories."
+    ),
+    data: Path = typer.Option(..., "--data", help="Dataset directory holding test_realistic.jsonl."),
+    out: Path = typer.Option(..., "--out", help="Directory for one <train-job>.json report per model."),
+    threads: str = typer.Option("1,4", "--threads", help="Comma-separated intra-op thread counts, each >= 1."),
+    lengths: str = typer.Option("32,128,512", "--lengths", help="Comma-separated prompt lengths in pre-tokens."),
+) -> None:
+    """Bench every model archive under --models on CPU: latency per length and thread count, peak RSS, size, and
+    micro F1 per variant on test_realistic. Logs one MLflow run per model to qshield-bench."""
+    try:
+        thread_list = _int_list(threads, "threads")
+        length_list = _int_list(lengths, "lengths")
+        written = run_bench(models, data, out, thread_list, length_list, settings=_optional_settings())
+    except (ValueError, FileNotFoundError, RuntimeError, *_CLI_ERRORS) as exc:
+        _fail(exc)
+    for path in written:
+        typer.echo(f"wrote {path}")
 
 
 @app.command("launch")

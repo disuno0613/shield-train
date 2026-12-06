@@ -35,6 +35,9 @@ IMAGES = ("cpu", "gpu")
 POLL_SECONDS = 30
 TERMINAL_STATES = frozenset({"Completed", "Failed", "Stopped"})
 _NAME_RE = re.compile(r"[a-z0-9-]{1,30}")
+# A SageMaker job name: alphanumerics and single hyphens, at most 63 characters.
+_JOB_NAME_RE = re.compile(r"[A-Za-z0-9](?:-*[A-Za-z0-9]){0,62}")
+TRAINING_OUTPUT_DIR = "output"
 _ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{10,}")
 _SENSITIVE_KEY_RE = re.compile(r"(?i)(token|secret|password|api_key)")
@@ -252,13 +255,16 @@ def _check_named_aliases(mapping: Any, label: str, where: str, *, output: bool) 
 
 
 def _alias_ok(alias: str, *, output: bool) -> bool:
-    """Input aliases: raw, cache, dataset:<version>, s3://. Output aliases: raw, dataset, cache, s3://."""
+    """Input aliases: raw, cache, dataset:<version>, run:<training-job>, s3://.
+    Output aliases: raw, dataset, cache, benchmarks, s3://."""
     if alias.startswith("s3://"):
         return len(alias) > len("s3://")
     if output:
-        return alias in ("raw", "dataset", "cache")
+        return alias in ("raw", "dataset", "cache", "benchmarks")
     if alias in ("raw", "cache"):
         return True
+    if alias.startswith("run:"):
+        return _JOB_NAME_RE.fullmatch(alias.split(":", 1)[1]) is not None
     if alias.startswith("dataset:"):
         try:
             _check_version(alias.split(":", 1)[1])
@@ -344,7 +350,9 @@ def _local_output(alias: str) -> str:
         return "data/"
     if alias == "cache":
         return "data/cache/llm"
-    raise JobSpecError(f"output {alias} has no local path: with --local use dataset or cache")
+    if alias == "benchmarks":
+        return "data/benchmarks"
+    raise JobSpecError(f"output {alias} has no local path: with --local use dataset, cache or benchmarks")
 
 
 def _bucket(s: AwsSettings) -> str:
@@ -360,6 +368,10 @@ def _remote_input(alias: str, s: AwsSettings) -> str:
         return f"s3://{_bucket(s)}/{s.raw_prefix}/"
     if alias == "cache":
         return f"s3://{_bucket(s)}/{s.cache_prefix}/"
+    if alias.startswith("run:"):
+        # The training launcher sets S3OutputPath to runs/<job>/, and SageMaker writes <job>/output/ below it.
+        job = alias.split(":", 1)[1]
+        return f"s3://{_bucket(s)}/runs/{job}/{job}/{TRAINING_OUTPUT_DIR}/"
     return dataset_uri(s, alias.split(":", 1)[1])
 
 
@@ -370,6 +382,8 @@ def _remote_output(alias: str, s: AwsSettings) -> str:
         return f"s3://{_bucket(s)}/{s.raw_prefix}/"
     if alias == "dataset":
         return f"s3://{_bucket(s)}/{s.dataset_prefix}/"
+    if alias == "benchmarks":
+        return f"s3://{_bucket(s)}/benchmarks/"
     return f"s3://{_bucket(s)}/{s.cache_prefix}/"
 
 
@@ -538,6 +552,8 @@ def _empty_input_problems(spec: JobSpec, s: AwsSettings, s3: Any) -> list[str]:
                 hint = "run qshield launch configs/jobs/fetch-raw.yaml first"
             elif alias == "cache":
                 hint = "run qshield aws init-cache"
+            elif alias.startswith("run:"):
+                hint = f"check the training job with qshield jobs status {alias.split(':', 1)[-1]}"
             else:
                 hint = f"publish dataset {alias.split(':', 1)[-1]} first"
             problems.append(f"input {name} ({alias}) has no objects under s3://{bucket}/{prefix}: {hint}")

@@ -1028,3 +1028,89 @@ def test_launch_submits_training_job_on_demand(s):
 
     assert name == "qs-train-ner-20261205-093015"
     sm_stub.assert_no_pending_responses()
+
+
+# Job aliases: run:<training-job> reads a training run's output, benchmarks writes the benchmark reports
+
+
+RUN_JOB = "qs-train-ner-20261205-093015"
+
+
+def test_run_alias_resolves(s, s3_bucket):
+    s3_bucket.put_object(Bucket=BUCKET, Key=f"runs/{RUN_JOB}/{RUN_JOB}/output/model.tar.gz", Body=b"x")
+    spec = make_spec(
+        command=["bench", "--models", "{input:m0}", "--data", "{input:raw}", "--out", "{output:benchmarks}"],
+        inputs={"m0": f"run:{RUN_JOB}", "raw": "raw"},
+        outputs={"benchmarks": "benchmarks"},
+        dataset_version=None,
+    )
+
+    request = build_request(spec, s, f"{ECR_CPU}:{TAG}", NOW)
+    uris = {i["InputName"]: i["S3Input"]["S3Uri"] for i in request["ProcessingInputs"]}
+    outputs = {o["OutputName"]: o["S3Output"]["S3Uri"] for o in request["ProcessingOutputConfig"]["Outputs"]}
+
+    assert uris["m0"] == f"s3://{BUCKET}/runs/{RUN_JOB}/{RUN_JOB}/output/"
+    assert outputs["benchmarks"] == f"s3://{BUCKET}/benchmarks/"
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+
+    assert preflight(spec, s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr, s3=s3_bucket) == []
+
+
+def test_run_alias_empty_prefix_is_a_preflight_problem(s, s3_bucket):
+    spec = make_spec(
+        command=["bench", "--models", "{input:m0}", "--out", "{output:benchmarks}"],
+        inputs={"m0": f"run:{RUN_JOB}"},
+        outputs={"benchmarks": "benchmarks"},
+        dataset_version=None,
+    )
+
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=True)
+
+    problems = preflight(spec, s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr, s3=s3_bucket)
+
+    assert len(problems) == 1
+    assert "input m0" in problems[0]
+    assert f"s3://{BUCKET}/runs/{RUN_JOB}/{RUN_JOB}/output/" in problems[0]
+    assert RUN_JOB in problems[0]
+
+
+@pytest.mark.parametrize("alias", ["run:", "run:bad_name", "run:has/slash", "run:-leading"])
+def test_run_alias_with_bad_job_name_is_rejected(alias):
+    data = {
+        "name": "bench",
+        "kind": "processing",
+        "image": "cpu",
+        "instance_type": INSTANCE,
+        "max_runtime_s": 3600,
+        "command": ["bench", "--models", "{input:m0}"],
+        "inputs": {"m0": alias},
+    }
+    with pytest.raises(JobSpecError, match="unknown alias"):
+        JobSpec.from_mapping(data)
+
+
+def test_run_alias_has_no_local_path(s):
+    spec = make_spec(
+        command=["bench", "--models", "{input:m0}"],
+        inputs={"m0": f"run:{RUN_JOB}"},
+        outputs={},
+        dataset_version=None,
+    )
+
+    with pytest.raises(JobSpecError, match="no local path"):
+        resolve_command(spec, local=True)
+
+
+def test_benchmarks_output_local_path():
+    spec = make_spec(
+        command=["bench", "--out", "{output:benchmarks}"],
+        inputs={},
+        outputs={"benchmarks": "benchmarks"},
+        dataset_version=None,
+    )
+
+    assert resolve_command(spec, local=True) == ["bench", "--out", "data/benchmarks"]

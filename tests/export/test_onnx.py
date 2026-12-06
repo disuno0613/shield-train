@@ -116,6 +116,12 @@ def test_export_writes_fp32_int8_and_crf(tiny_dataset, backbone, tmp_path):
     assert not any(soft_dir.glob(".onnx-*"))
 
 
+@pytest.mark.parametrize("threads", [0, -2])
+def test_onnx_predictor_rejects_threads_below_one(tmp_path, threads):
+    with pytest.raises(ValueError, match="threads"):
+        _onnx().OnnxPredictor(tmp_path, variant="fp32", threads=threads)
+
+
 @pytest.mark.parametrize("head", ["softmax", "crf"])
 def test_int8_runs(tiny_dataset, backbone, tmp_path, head):
     """The int8 predictor returns one row per sentence of the right length. A CRF head decodes to valid BIO."""

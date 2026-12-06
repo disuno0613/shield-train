@@ -113,6 +113,8 @@ class OnnxPredictor:
 
         if variant not in ("fp32", "int8"):
             raise ValueError(f"variant must be 'fp32' or 'int8', got {variant!r}")
+        if int(threads) < 1:
+            raise ValueError(f"threads must be >= 1, got {threads}")
         model_dir = Path(model_dir)
         path = model_dir / (FP32_FILE if variant == "fp32" else INT8_FILE)
         if not path.is_file():
