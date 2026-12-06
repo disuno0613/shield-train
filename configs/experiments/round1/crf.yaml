@@ -15,3 +15,5 @@ model:
 train: {}
 job:
   instance_types: [ml.c7i.4xlarge]
+  # The verified CPU quota is on-demand only: no spot quota for ml.c7i.4xlarge training.
+  spot: false

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from botocore.exceptions import ClientError
+
 from qshield.aws.jobs import (
     TERMINAL_STATES,
     JobSpec,
@@ -25,6 +27,8 @@ BENCH_INSTANCE = "ml.c7i.2xlarge"
 BENCH_MAX_RUNTIME_S = 6 * 3600
 BENCH_VOLUME_GB = 100
 DEFAULT_DATASET_VERSION = "v1"
+# Both statuses hold their quota: a job that is Stopping still occupies its instances.
+QUOTA_HOLDING_STATUSES = ("InProgress", "Stopping")
 
 
 def job_spec_for(
@@ -120,9 +124,33 @@ class SweepRow:
     status: str
 
 
+def new_rows(cfgs: Sequence[ExperimentConfig]) -> list[SweepRow]:
+    """One ``queued`` row per config, in config order. ``run_sweep`` fills these in place."""
+    return [SweepRow(cfg.name, None, None, "queued") for cfg in cfgs]
+
+
+def _client_error_text(exc: ClientError) -> str:
+    error = exc.response.get("Error", {})
+    return f"{error.get('Code', 'ClientError')}: {error.get('Message', '')}"
+
+
+def _not_launched_reason(cfg: ExperimentConfig, quotas: dict[str, float]) -> str:
+    """Why no slot was found for ``cfg``: the quota is zero or missing, or every quota it could use is full."""
+    reasons: list[str] = []
+    for instance in cfg.job.instance_types:
+        key = quota_name_for(instance, "training", cfg.job.spot)
+        value = quotas.get(key, 0)
+        if value < 1:
+            reasons.append(f"quota {key} is {value:g} or missing")
+        else:
+            reasons.append(f"no free {instance} slot")
+    return "; ".join(reasons)
+
+
 def run_sweep(
     cfgs: Sequence[ExperimentConfig],
     *,
+    rows: list[SweepRow] | None = None,
     quotas: dict[str, float],
     running: dict[str, int],
     launch_one: Callable[[ExperimentConfig, str], str],
@@ -131,46 +159,77 @@ def run_sweep(
     poll_s: float,
     sleep: Callable[[float], Any],
     echo: Callable[[str], Any],
+    on_update: Callable[[], Any] | None = None,
 ) -> list[SweepRow]:
-    """Launch what fits, then (with ``wait``) poll every ``poll_s`` seconds and launch the queued configs as the
-    quota frees. Returns one row per config, in config order.
+    """Launch what fits, then (with ``wait``) poll every ``poll_s`` seconds and launch the queued configs as quota frees.
 
-    ``launch_one(cfg, instance)`` submits a job and returns its name; ``describe(job)`` returns its status. A config
-    that preflight rejects is recorded and dropped from the queue. The loop ends when nothing is running and nothing
-    else fits, so a config whose quota is absent stays ``not launched`` rather than blocking the sweep.
+    ``rows`` (from ``new_rows``) is updated in place and ``on_update()`` runs after every change, so a caller can keep
+    a record current even if this function is interrupted. ``launch_one(cfg, instance)`` submits a job and returns its
+    name; ``describe(job)`` returns its status. A config that preflight rejects, or that SageMaker refuses with a
+    ClientError, gets an error row and the others go on; the slot it would have used is re-planned at once. A failed
+    poll keeps the job active and records the error, so one throttled call does not stop the sweep. A config with no
+    slot ends ``not launched: <reason>``.
     """
-    rows: dict[str, SweepRow] = {cfg.name: SweepRow(cfg.name, None, None, "queued") for cfg in cfgs}
+    rows = new_rows(cfgs) if rows is None else rows
+    by_name = {row.name: row for row in rows}
     pending = list(cfgs)
     active: dict[str, tuple[str, str]] = {}  # config name -> (job name, quota name)
+
+    def changed() -> None:
+        if on_update is not None:
+            on_update()
+
     while True:
         in_use = dict(running)
         for _, key in active.values():
             in_use[key] = in_use.get(key, 0) + 1
+        replan = False
         for cfg, instance in plan_sweep(pending, quotas, in_use):
             pending = [other for other in pending if other.name != cfg.name]
+            row = by_name[cfg.name]
             try:
                 job = launch_one(cfg, instance)
             except PreflightError as exc:
-                rows[cfg.name] = SweepRow(cfg.name, None, instance, "rejected: " + "; ".join(exc.problems))
+                row.job, row.instance = None, instance
+                row.status = "rejected: " + "; ".join(exc.problems)
                 echo(f"{cfg.name}: rejected by preflight")
-                continue
+                changed()
+                replan = True
+                break
+            except ClientError as exc:
+                row.job, row.instance = None, instance
+                row.status = "error: " + _client_error_text(exc)
+                echo(f"{cfg.name}: {row.status}")
+                changed()
+                replan = True
+                break
             active[cfg.name] = (job, quota_name_for(instance, "training", cfg.job.spot))
-            rows[cfg.name] = SweepRow(cfg.name, job, instance, "submitted")
+            row.job, row.instance, row.status = job, instance, "submitted"
             echo(f"{cfg.name}: submitted {job} on {instance}")
+            changed()
+        if replan:
+            continue
         if not wait or not active:
             break
         sleep(poll_s)
         for name in list(active):
             job, _ = active[name]
-            status = describe(job)
-            rows[name].status = status
+            try:
+                status = describe(job)
+            except ClientError as exc:
+                by_name[name].status = "describe failed: " + _client_error_text(exc)
+                echo(f"{name}: {by_name[name].status}")
+                changed()
+                continue
+            by_name[name].status = status
+            changed()
             if status in TERMINAL_STATES:
                 del active[name]
                 echo(f"{name}: {status}")
-    for row in rows.values():
-        if row.status == "queued":
-            row.status = "not launched"
-    return list(rows.values())
+    for cfg in pending:
+        by_name[cfg.name].status = "not launched: " + _not_launched_reason(cfg, quotas)
+    changed()
+    return rows
 
 
 def sweep_record(rows: Sequence[SweepRow], *, wait: bool, now: datetime) -> dict[str, Any]:
@@ -188,20 +247,22 @@ def quota_values(quotas: Any, keys: Sequence[str]) -> dict[str, float]:
 
 
 def running_counts(sm: Any) -> dict[str, int]:
-    """Training jobs in progress, counted by the quota they use (spot or on-demand, by instance type)."""
+    """Training jobs that hold a quota (InProgress or Stopping), counted by the quota they use."""
     counts: dict[str, int] = {}
-    params: dict[str, Any] = {"StatusEquals": "InProgress"}
-    while True:
-        response = sm.list_training_jobs(**params)
-        for summary in response.get("TrainingJobSummaries", []):
-            job = sm.describe_training_job(TrainingJobName=summary["TrainingJobName"])
-            key = quota_name_for(
-                job["ResourceConfig"]["InstanceType"],
-                "training",
-                bool(job.get("EnableManagedSpotTraining")),
-            )
-            counts[key] = counts.get(key, 0) + 1
-        token = response.get("NextToken")
-        if not token:
-            return counts
-        params = {"StatusEquals": "InProgress", "NextToken": token}
+    for status in QUOTA_HOLDING_STATUSES:
+        params: dict[str, Any] = {"StatusEquals": status}
+        while True:
+            response = sm.list_training_jobs(**params)
+            for summary in response.get("TrainingJobSummaries", []):
+                job = sm.describe_training_job(TrainingJobName=summary["TrainingJobName"])
+                key = quota_name_for(
+                    job["ResourceConfig"]["InstanceType"],
+                    "training",
+                    bool(job.get("EnableManagedSpotTraining")),
+                )
+                counts[key] = counts.get(key, 0) + 1
+            token = response.get("NextToken")
+            if not token:
+                break
+            params = {"StatusEquals": status, "NextToken": token}
+    return counts

@@ -304,11 +304,16 @@ Every job runs in SageMaker. Nothing is trained or benched on this machine.
 |---|---|
 | Training `ml.g6.xlarge` spot | about $1.0 per hour, about a third of on-demand |
 | Training quota, GPU (`ml.g6.xlarge`, `ml.g5.xlarge`, `ml.g6e.xlarge`) | one instance each, on-demand and spot |
-| Training quota, CPU (`ml.c7i.4xlarge`) | 4 |
+| Training quota, CPU (`ml.c7i.4xlarge`), on-demand only | 4 |
 | Processing quota, bench (`ml.c7i.2xlarge`) | 2 |
 | MLflow Small | $0.886 per hour while it runs: start it before, stop it after |
 
-`qshield sweep` keeps within these quotas. It never asks for more of a quota than is free.
+The CPU configs (`crf`, `perceptron`) set `job.spot: false`, because the verified CPU quota is on-demand only. The GPU
+configs are spot.
+
+`qshield sweep` reads the quotas and the training jobs that are `InProgress` or `Stopping` when it starts, then plans
+the slots from them. It does not reserve quota. A job that another user starts between two polls can take a slot, and
+the sweep then records that launch as an `error`. Check the table after the sweep.
 
 ### Prerequisites
 
@@ -351,14 +356,23 @@ qshield image push gpu --allow-dirty
    The sweep launches each config on the first instance type in its `job.instance_types` that has a free quota.
    Configs that do not fit wait and launch when a slot frees (`--wait`). Without `--wait` the sweep submits what fits
    and stops. It prints a table (name, job, instance, status) and writes the same rows to `data/sweeps/<UTC>.json`.
-   `not launched` means no free quota in the region, or the instance type is not offered. `rejected` names the
-   preflight problem.
+   A row that is not launched says why: `not launched: no free ml.g6.xlarge slot` means the quota is full, and
+   `not launched: quota <name> is 0 or missing` means the region offers no such quota. `rejected` names the preflight
+   problem, and `error` names the error SageMaker returned for that launch. An interrupt (Ctrl-C) saves the record and
+   lists the jobs that are still submitted, so none is left unnoticed.
 
 5. Bench the trained models. Pass the training job names printed by the launches (`submitted qs-...`), one per model.
    Each job becomes an input channel, and the report of each model is named after its training job:
 
    ```
    qshield bench-launch qs-mdeberta-round1-20261206-101010 qs-xlmr-round1-20261206-101500 --dataset-version v1 --wait --allow-dirty
+   ```
+
+   To smoke the bench first, bench the smoke model with the smoke dataset. It must be given `--dataset-version smoke-llm-1`,
+   because the default `v1` is the dataset the real models were trained on:
+
+   ```
+   qshield bench-launch qs-mdeberta-round1-<smoke job> --dataset-version smoke-llm-1 --wait --allow-dirty
    ```
 
    The reports land in `s3://<bucket>/benchmarks/<training job>.json`. Check a job with `qshield jobs status <job>`.
@@ -377,8 +391,12 @@ qshield launch-experiment configs/experiments/round1/mdeberta.yaml --resume-from
 
 The new job restores the last checkpoint. Every epoch that already finished is skipped, the best weights are published
 again, and the ONNX export runs. The new job logs into the same MLflow run. Its outputs are under `runs/<new job>/`,
-so bench it by the new job name. `--resume-from` is refused when the old job left no checkpoints. Pass the same
-`--dataset-version` and `--epochs` as the failed job, or the resumed run follows different settings.
+so bench it by the new job name. `--resume-from` is refused when the old job left no checkpoints, and when the old job is
+still `InProgress` or `Stopping`. Pass the same `--dataset-version` and `--epochs` as the failed job, or the resumed run
+follows different settings.
+
+The resumed job writes its checkpoints back into `runs/<failed job>/checkpoints/`, so it overwrites that job's last
+checkpoint. The failed job's own run is not kept separately. Copy that prefix first if you need the original state.
 
 ### Notes
 

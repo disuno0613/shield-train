@@ -582,19 +582,37 @@ def _empty_input_problems(spec: JobSpec, s: AwsSettings, s3: Any) -> list[str]:
     return problems
 
 
-def resume_problems(job: str, s: AwsSettings, s3: Any = None) -> list[str]:
-    """One problem when the training job ``job`` left no checkpoints in S3, so a resumed launch would start over."""
+def resume_problems(job: str, s: AwsSettings, s3: Any = None, sm: Any = None) -> list[str]:
+    """Problems that stop a resume from ``job``: no such training job, a job still InProgress or Stopping (its
+    checkpoints are still being written), or no checkpoints in S3 (a resumed launch would start over).
+
+    The resumed job writes its checkpoints back into ``runs/<job>/checkpoints/``, so it overwrites the source's last
+    checkpoint. Only pass a job that has ended, and resume it once.
+    """
     if not _JOB_NAME_RE.fullmatch(job):
         return [f"checkpoints_from {job!r} is not a job name"]
+    problems: list[str] = []
+    if sm is not None:
+        try:
+            state = _describe_kind(sm, "training", job)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ValidationException":
+                raise
+            return [f"no training job named {job}: check the name with qshield jobs status {job}"]
+        if state.status in ("InProgress", "Stopping"):
+            problems.append(
+                f"training job {job} is still {state.status}: its checkpoints are still being written; "
+                "wait until it has ended before resuming it"
+            )
     client = s3 if s3 is not None else s.session().client("s3")
     prefix = f"runs/{job}/checkpoints/"
     listed = client.list_objects_v2(Bucket=_bucket(s), Prefix=prefix, MaxKeys=1)
     if listed.get("KeyCount", 0) == 0:
-        return [
+        problems.append(
             f"no checkpoints under s3://{_bucket(s)}/{prefix}: the job must have checkpointed to resume it; "
             f"check qshield jobs status {job}"
-        ]
-    return []
+        )
+    return problems
 
 
 def preflight(
@@ -683,7 +701,7 @@ def launch(
     tag = tag if tag is not None else image_tag(False)
     problems = preflight(spec, s, tag=tag, sm=client, quotas=quotas, ecr=ecr, s3=s3)
     if checkpoints_from is not None:
-        problems.extend(resume_problems(checkpoints_from, s, s3))
+        problems.extend(resume_problems(checkpoints_from, s, s3, sm=client))
     if problems:
         raise PreflightError(problems)
 

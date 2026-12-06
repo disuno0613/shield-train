@@ -23,6 +23,7 @@ from qshield.aws.jobs import (
     JobSpecError,
     LaunchError,
     PreflightError,
+    TERMINAL_STATES,
     TokenInSpecError,
     describe_job,
     launch,
@@ -57,8 +58,10 @@ from qshield.train.config import ExperimentConfig, apply_overrides, load_experim
 from qshield.train.launch import (
     BENCH_INSTANCE,
     DEFAULT_DATASET_VERSION,
+    SweepRow,
     bench_spec,
     job_spec_for,
+    new_rows,
     quota_values,
     run_sweep,
     running_counts,
@@ -519,6 +522,13 @@ def sweep_cmd(
 ) -> None:
     """Launch the experiments in PATHS on the quotas they fit and queue the rest. Writes data/sweeps/<UTC>.json."""
     started = datetime.now(UTC)
+    out = Path("data") / "sweeps" / f"{started:%Y%m%dT%H%M%SZ}.json"
+    # The record is rewritten after every change, so a crash or Ctrl-C never leaves submitted jobs unrecorded.
+    rows: list[SweepRow] = []
+
+    def save() -> None:
+        _write_sweep_record(out, rows, wait=wait, started=started)
+
     try:
         files = _experiment_files(paths)
         configs = {path: load_experiment(path) for path in files}
@@ -531,9 +541,13 @@ def sweep_cmd(
         sm = session.client("sagemaker", region_name=settings.region)
         quota_client = session.client("service-quotas", region_name=settings.region)
         tag = image_mod.image_tag(allow_dirty)
-        keys = sorted({quota_name_for(t, "training", cfg.job.spot) for cfg in configs.values() for t in cfg.job.instance_types})
-        rows = run_sweep(
+        keys = sorted(
+            {quota_name_for(t, "training", cfg.job.spot) for cfg in configs.values() for t in cfg.job.instance_types}
+        )
+        rows = new_rows(list(configs.values()))
+        run_sweep(
             list(configs.values()),
+            rows=rows,
             quotas=quota_values(quota_client, keys),
             running=running_counts(sm),
             launch_one=lambda cfg, instance: launch(
@@ -549,14 +563,38 @@ def sweep_cmd(
             poll_s=poll_s,
             sleep=time.sleep,
             echo=typer.echo,
+            on_update=save,
         )
+    except KeyboardInterrupt:
+        save()
+        _echo_submitted(rows)
+        raise typer.Exit(130) from None
     except (ValueError, *_CLI_ERRORS) as exc:
+        if rows:
+            save()
         _fail(exc)
-    out = Path("data") / "sweeps" / f"{started:%Y%m%dT%H%M%SZ}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(sweep_record(rows, wait=wait, now=started), indent=2), encoding="utf-8")
+    except Exception:
+        if rows:
+            save()
+        raise
+    save()
     _print_table(rows)
     typer.echo(f"wrote {out}")
+
+
+def _write_sweep_record(out: Path, rows: list[SweepRow], *, wait: bool, started: datetime) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(sweep_record(rows, wait=wait, now=started), indent=2), encoding="utf-8")
+
+
+def _echo_submitted(rows: list[SweepRow]) -> None:
+    """After an interrupt: name every job this sweep submitted that has not ended, so none is forgotten."""
+    live = [row for row in rows if row.job and row.status not in TERMINAL_STATES]
+    typer.echo("sweep interrupted; the record is saved.", err=True)
+    if not live:
+        typer.echo("no submitted job is left unfinished by this sweep.", err=True)
+    for row in live:
+        typer.echo(f"still submitted: {row.job} ({row.instance}), last status {row.status}", err=True)
 
 
 @app.command("bench-launch")

@@ -11,22 +11,35 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from types import SimpleNamespace
+
 import pytest
+from botocore.exceptions import ClientError
 from typer.testing import CliRunner
 
 from qshield import cli
-from qshield.aws.jobs import JobSpec, JobSpecError, PreflightError, build_request, resolve_command
+from qshield.aws import jobs as jobs_mod
+from qshield.aws.jobs import (
+    JobSpec,
+    JobSpecError,
+    PreflightError,
+    build_request,
+    quota_name_for,
+    resolve_command,
+    resume_problems,
+)
 from qshield.aws.settings import AwsSettings
 from qshield.train.config import ExperimentConfig, JobConfig, apply_overrides
 from qshield.train.launch import (
     bench_spec,
     job_spec_for,
+    new_rows,
     plan_sweep,
     quota_values,
     run_sweep,
     running_counts,
+    sweep_record,
 )
-from qshield.aws.jobs import quota_name_for
 
 REPO = Path(__file__).resolve().parents[2]
 REGION = "eu-central-1"
@@ -214,7 +227,8 @@ def test_run_sweep_without_wait_submits_what_fits_and_queues_the_rest():
         echo=lambda _: None,
     )
 
-    assert [row.status for row in rows] == ["submitted"] * 3 + ["not launched"] * 3
+    assert [row.status for row in rows][:3] == ["submitted"] * 3
+    assert all(row.status.startswith("not launched: no free") for row in rows[3:])
     assert rows[1].instance == "ml.g5.xlarge"
 
 
@@ -242,24 +256,42 @@ def test_run_sweep_records_a_preflight_rejection_and_continues():
     assert rows[1].status == "submitted"
 
 
-class _FakeSageMaker:
-    def __init__(self, running: list[dict]):
-        self.running = running
-        self.list_calls: list[dict] = []
+def _job(name: str, status: str, instance: str = "ml.g6.xlarge", spot: bool = True) -> dict:
+    return {
+        "TrainingJobName": name,
+        "TrainingJobStatus": status,
+        "ResourceConfig": {"InstanceType": instance},
+        "EnableManagedSpotTraining": spot,
+    }
 
-    def list_training_jobs(self, **kwargs):
-        self.list_calls.append(kwargs)
-        return {"TrainingJobSummaries": [{"TrainingJobName": job["TrainingJobName"]} for job in self.running]}
+
+class _FakeSageMaker:
+    """Training jobs served by ``list_training_jobs`` in pages of ``page_size``; ``NextToken`` is the next index."""
+
+    def __init__(self, jobs: list[dict], page_size: int = 100):
+        self.jobs = jobs
+        self.page_size = page_size
+        self.list_calls: list[str] = []
+
+    def list_training_jobs(self, StatusEquals, NextToken=None):
+        self.list_calls.append(StatusEquals)
+        matching = [j for j in self.jobs if j["TrainingJobStatus"] == StatusEquals]
+        start = int(NextToken or 0)
+        page = matching[start:start + self.page_size]
+        response = {"TrainingJobSummaries": [{"TrainingJobName": j["TrainingJobName"]} for j in page]}
+        if start + self.page_size < len(matching):
+            response["NextToken"] = str(start + self.page_size)
+        return response
 
     def describe_training_job(self, TrainingJobName):
-        job = next(j for j in self.running if j["TrainingJobName"] == TrainingJobName)
-        return job
+        return next(j for j in self.jobs if j["TrainingJobName"] == TrainingJobName)
 
 
 def test_running_counts_groups_by_quota():
     sm = _FakeSageMaker([
-        {"TrainingJobName": "a", "ResourceConfig": {"InstanceType": "ml.g6.xlarge"}, "EnableManagedSpotTraining": True},
-        {"TrainingJobName": "b", "ResourceConfig": {"InstanceType": "ml.c7i.4xlarge"}, "EnableManagedSpotTraining": False},
+        _job("a", "InProgress"),
+        _job("b", "InProgress", "ml.c7i.4xlarge", spot=False),
+        _job("c", "Completed"),
     ])
 
     counts = running_counts(sm)
@@ -268,7 +300,24 @@ def test_running_counts_groups_by_quota():
         quota_name_for("ml.g6.xlarge", "training", True): 1,
         quota_name_for("ml.c7i.4xlarge", "training", False): 1,
     }
-    assert sm.list_calls == [{"StatusEquals": "InProgress"}]
+    assert sm.list_calls == ["InProgress", "Stopping"]
+
+
+def test_running_counts_counts_stopping_jobs_across_pages():
+    # Stopping still holds its instances, so it must take a slot. page_size=1 forces NextToken paging.
+    sm = _FakeSageMaker(
+        [_job("a", "InProgress"), _job("b", "Stopping"), _job("c", "Stopping")],
+        page_size=1,
+    )
+
+    assert running_counts(sm) == {quota_name_for("ml.g6.xlarge", "training", True): 3}
+
+
+def test_stopping_job_holds_its_slot_so_the_sweep_does_not_overbook():
+    sm = _FakeSageMaker([_job("old", "Stopping")])
+    plan = plan_sweep([make_cfg()], gpu_quotas(), running_counts(sm))
+
+    assert plan == [(plan[0][0], "ml.g5.xlarge")]
 
 
 class _FakeQuotas:
@@ -438,10 +487,7 @@ def test_bench_launch_rejects_a_repeated_job_without_aws(no_aws):
     assert "once" in result.output
 
 
-def test_sweep_json_record_is_written_under_data_sweeps(tmp_path, monkeypatch):
-    # The sweep writes its record next to the working directory; the helper keeps the name and content shape.
-    from qshield.train.launch import sweep_record
-
+def test_sweep_record_has_the_rows_and_start_time():
     rows = run_sweep(
         [make_cfg()],
         quotas=gpu_quotas(),
@@ -454,12 +500,213 @@ def test_sweep_json_record_is_written_under_data_sweeps(tmp_path, monkeypatch):
         echo=lambda _: None,
     )
     record = sweep_record(rows, wait=False, now=NOW)
-    path = tmp_path / "sweep.json"
-    path.write_text(json.dumps(record), encoding="utf-8")
 
-    loaded = json.loads(path.read_text(encoding="utf-8"))
-    assert loaded["rows"][0] == {"name": "mdeberta-round1", "job": "qs-mdeberta-round1-1", "instance": "ml.g6.xlarge", "status": "submitted"}
-    assert loaded["started"] == "2026-12-06T09:00:00"
+    assert record["rows"][0] == {
+        "name": "mdeberta-round1",
+        "job": "qs-mdeberta-round1-1",
+        "instance": "ml.g6.xlarge",
+        "status": "submitted",
+    }
+    assert record["started"] == "2026-12-06T09:00:00"
+
+
+# run_sweep: failures, freed slots and reasons
+
+
+def test_run_sweep_ends_failed_and_stopped_jobs_and_frees_their_slots():
+    cfgs = [make_cfg(name=f"m{i}-round1") for i in range(4)]
+    calls: dict[str, int] = {}
+
+    def describe(job):
+        calls[job] = calls.get(job, 0) + 1
+        if job == "qs-m0-round1-1":
+            return "Failed"
+        if job == "qs-m1-round1-1":
+            return "Stopped"
+        if job == "qs-m2-round1-1":
+            return "Completed" if calls[job] >= 2 else "InProgress"
+        return "Completed"
+
+    rows = run_sweep(
+        cfgs,
+        quotas=gpu_quotas(),
+        running={},
+        launch_one=lambda cfg, instance: f"qs-{cfg.name}-1",
+        describe=describe,
+        wait=True,
+        poll_s=60,
+        sleep=lambda _: None,
+        echo=lambda _: None,
+    )
+
+    by_name = {row.name: row for row in rows}
+    assert by_name["m0-round1"].status == "Failed"
+    assert by_name["m1-round1"].status == "Stopped"
+    assert by_name["m2-round1"].status == "Completed"
+    # m3 waited for a slot, and m0's failure freed the first GPU type.
+    assert by_name["m3-round1"].status == "Completed"
+    assert by_name["m3-round1"].instance == "ml.g6.xlarge"
+
+
+def test_run_sweep_reuses_a_slot_freed_by_a_rejection_without_waiting():
+    quotas = {
+        quota_name_for("ml.g6.xlarge", "training", True): 1,
+        quota_name_for("ml.g5.xlarge", "training", True): 1,
+    }
+    cfgs = [
+        make_cfg(name="m0-round1", types=("ml.g6.xlarge",)),
+        make_cfg(name="m1-round1", types=("ml.g6.xlarge", "ml.g5.xlarge")),
+        make_cfg(name="m2-round1", types=("ml.g5.xlarge",)),
+    ]
+
+    def launch_one(cfg, instance):
+        if cfg.name == "m0-round1":
+            raise PreflightError(["image is not in ECR"])
+        return f"qs-{cfg.name}-1"
+
+    rows = run_sweep(
+        cfgs,
+        quotas=quotas,
+        running={},
+        launch_one=launch_one,
+        describe=lambda job: "InProgress",
+        wait=False,
+        poll_s=60,
+        sleep=lambda _: None,
+        echo=lambda _: None,
+    )
+
+    by_name = {row.name: row for row in rows}
+    assert by_name["m0-round1"].status.startswith("rejected")
+    # The plan made before the rejection put m1 on g5. Re-planning moves it to the g6 slot the rejection freed.
+    assert by_name["m1-round1"].instance == "ml.g6.xlarge"
+    assert by_name["m2-round1"].instance == "ml.g5.xlarge"
+
+
+def test_run_sweep_says_why_a_config_was_not_launched():
+    cfgs = [
+        make_cfg(name="a-round1", types=("ml.g6.xlarge",)),
+        make_cfg(name="b-round1", types=("ml.g6e.xlarge",)),
+        make_cfg(name="c-round1", types=("ml.g6.xlarge",)),
+    ]
+    quotas = {quota_name_for("ml.g6.xlarge", "training", True): 1}
+    rows = run_sweep(
+        cfgs,
+        quotas=quotas,
+        running={},
+        launch_one=lambda cfg, instance: f"qs-{cfg.name}-1",
+        describe=lambda job: "InProgress",
+        wait=False,
+        poll_s=60,
+        sleep=lambda _: None,
+        echo=lambda _: None,
+    )
+
+    by_name = {row.name: row for row in rows}
+    assert by_name["a-round1"].status == "submitted"
+    assert by_name["b-round1"].status == (
+        "not launched: quota " + quota_name_for("ml.g6e.xlarge", "training", True) + " is 0 or missing"
+    )
+    assert by_name["c-round1"].status == "not launched: no free ml.g6.xlarge slot"
+
+
+def test_run_sweep_updates_rows_in_place_and_reports_each_change():
+    cfgs = [make_cfg(name="m0-round1")]
+    rows = new_rows(cfgs)
+    seen: list[str] = []
+    run_sweep(
+        cfgs,
+        rows=rows,
+        quotas=gpu_quotas(),
+        running={},
+        launch_one=lambda cfg, instance: "qs-m0-round1-1",
+        describe=lambda job: "Completed",
+        wait=True,
+        poll_s=60,
+        sleep=lambda _: None,
+        echo=lambda _: None,
+        on_update=lambda: seen.append(rows[0].status),
+    )
+
+    assert rows[0].status == "Completed"
+    assert seen[0] == "submitted"
+    assert seen[-1] == "Completed"
+
+
+# resume_problems and the launch preflight merge
+
+
+class _FakeTrainingSM:
+    def __init__(self, status: str | None):
+        self.status = status
+
+    def describe_training_job(self, TrainingJobName):
+        if self.status is None:
+            raise ClientError({"Error": {"Code": "ValidationException", "Message": "not found"}}, "DescribeTrainingJob")
+        return {"TrainingJobName": TrainingJobName, "TrainingJobStatus": self.status, "FailureReason": ""}
+
+
+class _FakeS3Count:
+    def __init__(self, count: int):
+        self.count = count
+
+    def list_objects_v2(self, **kwargs):
+        return {"KeyCount": self.count}
+
+
+OLD_JOB = "qs-mdeberta-round1-20261205-101010"
+
+
+@pytest.mark.parametrize(
+    ("status", "checkpoints", "expected"),
+    [
+        ("Completed", 1, []),
+        ("Failed", 1, []),
+        ("InProgress", 1, "still InProgress"),
+        ("Stopping", 1, "still Stopping"),
+        ("Failed", 0, "no checkpoints"),
+    ],
+)
+def test_resume_problems(s, status, checkpoints, expected):
+    problems = resume_problems(OLD_JOB, s, s3=_FakeS3Count(checkpoints), sm=_FakeTrainingSM(status))
+
+    if expected == []:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and expected in problems[0]
+
+
+def test_resume_problems_names_a_missing_job(s):
+    problems = resume_problems(OLD_JOB, s, s3=_FakeS3Count(1), sm=_FakeTrainingSM(None))
+
+    assert problems and "no training job named" in problems[0]
+
+
+def test_resume_problems_without_sagemaker_checks_only_checkpoints(s):
+    assert resume_problems(OLD_JOB, s, s3=_FakeS3Count(1)) == []
+    assert "no checkpoints" in resume_problems(OLD_JOB, s, s3=_FakeS3Count(0))[0]
+
+
+def test_launch_merges_resume_problems_with_preflight_problems(s, monkeypatch):
+    def fake_preflight(spec, settings, **kwargs):
+        return ["image is not in ECR"]
+
+    monkeypatch.setattr(jobs_mod, "preflight", fake_preflight)
+    spec = job_spec_for(make_cfg(), hf_spec_path(), "ml.g6.xlarge")
+
+    with pytest.raises(PreflightError) as info:
+        jobs_mod.launch(
+            spec,
+            s,
+            sm=_FakeTrainingSM("Completed"),
+            tag=TAG,
+            s3=_FakeS3Count(0),
+            now=NOW,
+            checkpoints_from=OLD_JOB,
+        )
+
+    assert info.value.problems[0] == "image is not in ECR"
+    assert any("no checkpoints" in problem for problem in info.value.problems)
 
 
 def test_run_training_applies_overrides_to_the_model_meta(tmp_path, tiny_dataset):
@@ -493,3 +740,184 @@ def test_run_training_applies_overrides_to_the_model_meta(tmp_path, tiny_dataset
     meta = json.loads((model_dir / META_NAME).read_text(encoding="utf-8"))
     assert meta["config"]["dataset_version"] == "v-override"
     assert meta["config"]["dataset_version"] != "tiny"
+
+
+# CLI: the submitting paths, with launch and boto clients stubbed
+
+
+TAG_FAKE = "0123456789ab"
+HF_YAML = """name: {name}-round1
+family: hf
+dataset_version: v1
+head: softmax
+model: {{name: microsoft/mdeberta-v3-base}}
+job:
+  instance_types: [ml.g6.xlarge]
+"""
+
+
+class _FakeQuotaClient:
+    """Two spot g6 slots, so both sweep configs fit unless a test fails one."""
+
+    def list_service_quotas(self, ServiceCode, NextToken=None):
+        return {"Quotas": [{"QuotaName": "ml.g6.xlarge for spot training job usage", "Value": 2.0}]}
+
+
+class _FakeSweepSM:
+    def list_training_jobs(self, **kwargs):
+        return {"TrainingJobSummaries": []}
+
+
+class _FakeSettingsForCli:
+    region = "eu-central-1"
+
+    def session(self):
+        return self
+
+    def client(self, service, region_name=None):
+        return {"sagemaker": _FakeSweepSM(), "service-quotas": _FakeQuotaClient()}[service]
+
+
+@pytest.fixture
+def stub_aws(monkeypatch):
+    monkeypatch.setattr(cli.AwsSettings, "load", lambda *a, **k: _FakeSettingsForCli())
+    monkeypatch.setattr(cli.image_mod, "image_tag", lambda allow_dirty=False: TAG_FAKE)
+
+
+@pytest.fixture
+def fake_launch(monkeypatch, stub_aws):
+    calls: list[tuple[JobSpec, dict]] = []
+
+    def record(spec, settings, **kwargs):
+        calls.append((spec, kwargs))
+        return f"qs-{spec.name}-1"
+
+    monkeypatch.setattr(cli, "launch", record)
+    return calls
+
+
+def test_launch_experiment_submits_with_its_flags(repo_cwd, fake_launch):
+    result = CliRunner().invoke(
+        cli.app,
+        [
+            "launch-experiment",
+            "configs/experiments/round1/mdeberta.yaml",
+            "--dataset-version",
+            "smoke-llm-1",
+            "--epochs",
+            "1",
+            "--resume-from",
+            "qs-old-1",
+            "--wait",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "submitted qs-mdeberta-round1-1" in result.output
+    (spec, kwargs), = fake_launch
+    assert spec.inputs == {"dataset": "dataset:smoke-llm-1"}
+    assert spec.command[-4:] == ["--dataset-version", "smoke-llm-1", "--epochs", "1"]
+    assert kwargs["checkpoints_from"] == "qs-old-1"
+    assert kwargs["wait"] is True
+    assert kwargs["tag"] == TAG_FAKE
+
+
+def test_bench_launch_submits_one_channel_per_job(stub_aws, fake_launch):
+    result = CliRunner().invoke(cli.app, ["bench-launch", "qs-a-1", "qs-b-1", "--dataset-version", "v1"])
+
+    assert result.exit_code == 0, result.output
+    (spec, kwargs), = fake_launch
+    assert spec.kind == "processing"
+    assert spec.inputs == {"m0": "run:qs-a-1", "m1": "run:qs-b-1", "dataset": "dataset:v1"}
+    assert kwargs["tag"] == TAG_FAKE
+
+
+# CLI: sweep, which must keep its record current through errors and interrupts
+
+
+@pytest.fixture
+def sweep_env(tmp_path, monkeypatch, stub_aws):
+    monkeypatch.chdir(tmp_path)
+    experiments = tmp_path / "configs" / "experiments"
+    experiments.mkdir(parents=True)
+    for name in ("a", "b"):
+        (experiments / f"{name}.yaml").write_text(HF_YAML.format(name=name), encoding="utf-8")
+
+    hooks: dict[str, object] = {}
+    launched: list[str] = []
+
+    def fake_launch(spec, settings, **kwargs):
+        launched.append(spec.name)
+        hook = hooks.get(spec.name)
+        if hook is not None:
+            hook()
+        return f"qs-{spec.name}-1"
+
+    monkeypatch.setattr(cli, "launch", fake_launch)
+    monkeypatch.setattr(cli, "describe_job", lambda job, sm: SimpleNamespace(status="Completed"))
+    return SimpleNamespace(root=tmp_path, hooks=hooks, launched=launched, monkeypatch=monkeypatch)
+
+
+def _sweep_record(root: Path) -> dict:
+    files = sorted((root / "data" / "sweeps").glob("*.json"))
+    assert len(files) == 1, files
+    return json.loads(files[0].read_text(encoding="utf-8"))
+
+
+def _client_error(code: str, message: str, operation: str = "CreateTrainingJob") -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": message}}, operation)
+
+
+def test_sweep_records_a_launch_error_and_launches_the_rest(sweep_env):
+    def refused():
+        raise _client_error("ResourceLimitExceeded", "over quota")
+
+    sweep_env.hooks["a-round1"] = refused
+    result = CliRunner().invoke(cli.app, ["sweep", "configs/experiments"])
+
+    assert result.exit_code == 0, result.output
+    record = _sweep_record(sweep_env.root)
+    rows = {row["name"]: row for row in record["rows"]}
+    assert rows["a-round1"]["status"] == "error: ResourceLimitExceeded: over quota"
+    assert rows["a-round1"]["job"] is None
+    assert rows["b-round1"]["status"] == "submitted"
+    assert record["wait"] is False
+    assert "started" in record
+
+
+def test_sweep_interrupt_keeps_the_record_and_names_submitted_jobs(sweep_env):
+    def interrupted():
+        raise KeyboardInterrupt
+
+    sweep_env.hooks["b-round1"] = interrupted
+    result = CliRunner().invoke(cli.app, ["sweep", "configs/experiments"])
+
+    assert result.exit_code == 130
+    assert "still submitted: qs-a-round1-1" in result.output
+    rows = {row["name"]: row for row in _sweep_record(sweep_env.root)["rows"]}
+    assert rows["a-round1"]["status"] == "submitted"
+    assert rows["b-round1"]["status"] == "queued"
+
+
+def test_sweep_survives_a_failed_poll_while_waiting(sweep_env):
+    polls: dict[str, int] = {}
+
+    def describe(job, sm):
+        polls[job] = polls.get(job, 0) + 1
+        if job == "qs-a-round1-1" and polls[job] == 1:
+            raise _client_error("ThrottlingException", "slow down", "DescribeTrainingJob")
+        return SimpleNamespace(status="Completed")
+
+    sweep_env.monkeypatch.setattr(cli, "describe_job", describe)
+    sweep_env.monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    result = CliRunner().invoke(cli.app, ["sweep", "configs/experiments", "--wait", "--poll-s", "1"])
+
+    assert result.exit_code == 0, result.output
+    rows = {row["name"]: row for row in _sweep_record(sweep_env.root)["rows"]}
+    assert rows["a-round1"]["status"] == "Completed"
+    assert rows["b-round1"]["status"] == "Completed"
+    assert record_has_wait(sweep_env.root)
+
+
+def record_has_wait(root: Path) -> bool:
+    return _sweep_record(root)["wait"] is True
