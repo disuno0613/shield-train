@@ -114,7 +114,7 @@ def test_shipped_configs_are_valid(name):
     if name == "crf":
         assert cfg.job.instance_types == ["ml.c7i.8xlarge"]
         assert cfg.model["algorithm"] == "lbfgs"
-        assert cfg.model["n_jobs"] == 5
+        assert cfg.model["n_jobs"] == 3
     else:
         assert cfg.job.instance_types == ["ml.c7i.4xlarge"]
         assert cfg.model["algorithm"] == "ap"

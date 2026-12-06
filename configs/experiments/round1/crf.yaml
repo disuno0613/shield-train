@@ -11,10 +11,11 @@ model:
   c1_grid: [0.05, 0.1, 0.25]
   c2_grid: [0.01, 0.05, 0.1]
   max_iterations: 200
-  # Grid points fitted in parallel worker processes: 9 fits run as 2 waves (5 + 4). Each fit holds the feature matrix
-  # of the whole train split in its own process; the per-worker peak is unmeasured, and the progress lines report it
-  # (peak_rss), so n_jobs can be tuned after the first run. 9 workers at once was too tight for 64 GiB.
-  n_jobs: 5
+  # Grid points fitted in parallel worker processes: 9 fits run as 3 waves of 3. Each fit holds the feature matrix
+  # of the whole train split in its own process; the progress lines report the per-worker peak (peak_rss).
+  # Measured: one worker holds ~18 GiB (55% of 32 GiB on the first job), so 5 workers OOMed on 64 GiB;
+  # 3 workers fit at ~54 GiB.
+  n_jobs: 3
   resources_dir: resources
 train: {}
 job:
