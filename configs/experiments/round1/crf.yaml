@@ -1,0 +1,17 @@
+# Round 1 linear-chain CRF (L-BFGS). The (c1, c2) pair is chosen on dev/f1_micro, then refit on train.
+name: crf-round1
+family: crfsuite
+dataset_version: v1
+head: crf
+round: 1
+seed: 13
+model:
+  name: crf
+  algorithm: lbfgs
+  c1_grid: [0.05, 0.1, 0.25]
+  c2_grid: [0.01, 0.05, 0.1]
+  max_iterations: 200
+  resources_dir: resources
+train: {}
+job:
+  instance_types: [ml.c7i.4xlarge]

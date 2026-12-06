@@ -22,7 +22,9 @@ META_NAME = "qshield_model.json"
 
 # family name -> module path. Each module provides ``train(cfg, data_root, model_dir, ckpt_dir)`` and
 # ``load(model_dir) -> Predictor``.
-FAMILIES: dict[str, str] = {}
+FAMILIES: dict[str, str] = {
+    "crfsuite": "qshield.train.families.crfsuite",
+}
 
 
 class Predictor(Protocol):
