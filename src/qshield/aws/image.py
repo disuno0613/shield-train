@@ -120,10 +120,11 @@ def build_image(kind: str, tag: str, run: Callable[..., Any] = subprocess.run) -
 
 
 def _repo_uri(s: AwsSettings, kind: str) -> str:
+    """ECR repository for ``kind``: ``ecr_gpu`` for gpu, ``ecr_cpu`` for cpu."""
     _check_kind(kind)
-    uri = s.ecr_cpu
+    uri = s.ecr_gpu if kind == "gpu" else s.ecr_cpu
     if not uri:
-        raise SettingsError("ecr_cpu is not set: run qshield aws sync-outputs")
+        raise SettingsError(f"ecr_{kind} is not set: run qshield aws sync-outputs")
     return uri
 
 

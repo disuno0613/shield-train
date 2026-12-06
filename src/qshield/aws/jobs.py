@@ -571,14 +571,12 @@ def preflight(
         elif value < spec.instance_count:
             problems.append(f"service quota '{name}' is {value:g} in {s.region}; the job needs {spec.instance_count}")
 
-    if spec.image != "cpu":
-        problems.append("the gpu image is not built yet: only the cpu image exists")
-    else:
-        tag = tag if tag is not None else image_tag(False)
-        if not image_exists(s, "cpu", tag, ecr=ecr):
-            problems.append(
-                f"image {s.ecr_cpu}:{tag} is not in ECR: run qshield image build cpu, then qshield image push cpu"
-            )
+    tag = tag if tag is not None else image_tag(False)
+    if not image_exists(s, spec.image, tag, ecr=ecr):
+        problems.append(
+            f"image {image_uri(spec, s, tag)} is not in ECR: run qshield image build {spec.image}, "
+            f"then qshield image push {spec.image}"
+        )
 
     if "dataset" in spec.outputs.values():
         version = spec.dataset_version

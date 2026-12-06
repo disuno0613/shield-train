@@ -12,10 +12,11 @@ from typer.testing import CliRunner
 from qshield import cli
 from qshield.aws import image
 from qshield.aws.image import DirtyTreeError, image_tag, read_dockerignore
-from qshield.aws.settings import AwsSettings
+from qshield.aws.settings import AwsSettings, SettingsError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO_URI = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/qshield-cpu"
+GPU_URI = "123456789012.dkr.ecr.eu-central-1.amazonaws.com/qshield-gpu"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 runner = CliRunner()
 
@@ -139,6 +140,53 @@ def test_login_password_not_in_argv(settings):
     assert login["input"] == token_password
     tags = [c["argv"] for c in run.calls if c["argv"][:2] == ["docker", "tag"]]
     assert tags == [["docker", "tag", "qshield-cpu:abc123", f"{REPO_URI}:abc123"]]
+
+
+def test_gpu_push_targets_gpu_repo():
+    settings = AwsSettings(region="eu-central-1", ecr_cpu=REPO_URI, ecr_gpu=GPU_URI)
+    token = base64.b64encode(b"AWS:pw").decode()
+    ecr = boto3.Session(region_name="eu-central-1").client("ecr")
+    stubber = Stubber(ecr)
+    stubber.add_response(
+        "get_authorization_token",
+        {
+            "authorizationData": [
+                {
+                    "authorizationToken": token,
+                    "proxyEndpoint": "https://123456789012.dkr.ecr.eu-central-1.amazonaws.com",
+                    "expiresAt": datetime(2027, 1, 1, tzinfo=UTC),
+                }
+            ]
+        },
+        {},
+    )
+    run = FakeRun()
+    with stubber:
+        uri = image.push_image("gpu", "abc123", settings, run=run, ecr=ecr)
+        stubber.assert_no_pending_responses()
+
+    assert uri == f"{GPU_URI}:abc123"
+    tags = [c["argv"] for c in run.calls if c["argv"][:2] == ["docker", "tag"]]
+    assert tags == [["docker", "tag", "qshield-gpu:abc123", f"{GPU_URI}:abc123"]]
+
+
+def test_gpu_image_exists_checks_gpu_repo():
+    settings = AwsSettings(region="eu-central-1", ecr_cpu=REPO_URI, ecr_gpu=GPU_URI)
+    ecr = boto3.Session(region_name="eu-central-1").client("ecr")
+    stubber = Stubber(ecr)
+    stubber.add_response(
+        "describe_images",
+        {"imageDetails": [{"repositoryName": "qshield-gpu", "imageTags": ["abc123"]}]},
+        {"repositoryName": "qshield-gpu", "imageIds": [{"imageTag": "abc123"}]},
+    )
+    with stubber:
+        assert image.image_exists(settings, "gpu", "abc123", ecr=ecr) is True
+
+
+def test_gpu_repo_not_set_is_refused():
+    settings = AwsSettings(region="eu-central-1", ecr_cpu=REPO_URI)
+    with pytest.raises(SettingsError):
+        image._repo_uri(settings, "gpu")
 
 
 def test_image_exists(settings):

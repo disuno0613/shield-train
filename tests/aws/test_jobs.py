@@ -163,17 +163,17 @@ def quota(name: str, value: float) -> dict:
     }
 
 
-def make_ecr(*, present: bool):
+def make_ecr(*, present: bool, repo: str = "qshield-cpu"):
     client = boto3.client("ecr", region_name=REGION)
     stub = Stubber(client)
-    params = {"repositoryName": "qshield-cpu", "imageIds": [{"imageTag": TAG}]}
+    params = {"repositoryName": repo, "imageIds": [{"imageTag": TAG}]}
     if present:
         stub.add_response(
             "describe_images",
             {
                 "imageDetails": [
                     {
-                        "repositoryName": "qshield-cpu",
+                        "repositoryName": repo,
                         "imageDigest": "sha256:" + "0" * 64,
                     }
                 ]
@@ -563,15 +563,27 @@ def test_preflight_missing_image(s):
     assert "qshield image" in problems[0]
 
 
-def test_preflight_gpu_image_not_built(s):
+def test_preflight_gpu_image_looked_up_in_gpu_repo(s):
     sm, _ = make_sm()
     quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
-    ecr, _ = make_ecr(present=True)  # gpu is never looked up in ECR
+    ecr, ecr_stub = make_ecr(present=True, repo="qshield-gpu")
+
+    problems = preflight(make_spec(image="gpu"), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
+
+    assert problems == []
+    ecr_stub.assert_no_pending_responses()
+
+
+def test_preflight_gpu_image_missing_names_gpu_repo(s):
+    sm, _ = make_sm()
+    quotas, _ = make_quotas([quota(PROC_QUOTA, 8.0)])
+    ecr, _ = make_ecr(present=False, repo="qshield-gpu")
 
     problems = preflight(make_spec(image="gpu"), s, tag=TAG, sm=sm, quotas=quotas, ecr=ecr)
 
     assert len(problems) == 1
-    assert "gpu" in problems[0]
+    assert f"{ECR_GPU}:{TAG}" in problems[0]
+    assert "qshield image build gpu" in problems[0]
 
 
 def test_preflight_hf_token_in_env_is_refused_without_echoing_it(s):
