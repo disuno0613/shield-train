@@ -1,0 +1,56 @@
+# Regression cases for the full pipeline (model spans + rules).
+#
+# expect: entities that must appear, matched by exact text and type.
+# forbid: strings that must not appear inside any predicted entity text.
+# rules_only: true when the case passes with the rule engine alone (no model spans).
+# Model-dependent cases are skipped when no predictor is given.
+
+- id: notebook_phone_87781278397
+  text: "87 781 278 397"
+  expect:
+    - {text: "87 781 278 397", type: PHONE}
+  rules_only: true
+
+- id: notebook_iin_9906214124497
+  text: "99 06 21 412 497"
+  expect:
+    - {text: "99 06 21 412 497", type: IIN}
+  rules_only: true
+
+# 12 digits, IIN-shaped, with a failing checksum: must not be emitted as an IIN.
+- id: bad_checksum_12_digits_no_iin
+  text: "870101300123"
+  forbid: ["870101300123"]
+  rules_only: true
+
+- id: email_plain
+  text: "Write to ali@example.com today."
+  expect:
+    - {text: "ali@example.com", type: EMAIL}
+  rules_only: true
+
+- id: person_lowercase_latin
+  text: "dias izdibayev"
+  expect:
+    - {text: "dias izdibayev", type: PERSON}
+  rules_only: false
+
+- id: kk_mixed_ml_engineer_not_tagged
+  text: "Мен ml engineer болып жұмыс істеймін"
+  forbid: ["ml engineer"]
+  rules_only: false
+
+- id: address_almaty_not_tagged
+  text: "I live in Almaty"
+  forbid: ["Almaty"]
+  rules_only: false
+
+- id: discount_percent_not_tagged
+  text: "скидка 30%"
+  forbid: ["30"]
+  rules_only: false
+
+- id: year_in_text_not_tagged
+  text: "in 2024"
+  forbid: ["2024"]
+  rules_only: false
