@@ -94,3 +94,36 @@ def test_phone_next_to_date_with_model_span():
 def test_spaced_iin_followed_by_digit_group_is_kept():
     ents = apply_rules("ИИН 99 06 21 412 497 2019", [])
     assert [(e.type, e.text) for e in ents] == [("IIN", "99 06 21 412 497")]
+
+
+def _typed(text, spans):
+    return [(e.type, e.text) for e in apply_rules(text, spans)]
+
+
+def _span(text, part, label):
+    s = text.index(part)
+    return Span(s, s + len(part), label)
+
+
+def test_checksum_iin_overrides_partial_model_span():
+    text = "номер 990621 412 497 для анкеты"
+    assert _typed(text, [_span(text, "990621 412", "FINANCIAL_FIGURE")]) == [("IIN", "990621 412 497")]
+    assert _typed(text, [_span(text, "412 497", "NUM_ID")]) == [("IIN", "990621 412 497")]
+
+
+def test_model_span_swallowing_iin_head_is_trimmed():
+    text = "Тестов Тест 990621 412 497"
+    got = _typed(text, [_span(text, "Тестов Тест 990621", "PERSON")])
+    assert got == [("PERSON", "Тестов Тест"), ("IIN", "990621 412 497")]
+
+
+def test_checksum_iban_overrides_model_span():
+    text = "счет KZ86 125K ZT50 0410 0100 открыт"
+    assert _typed(text, [_span(text, "ZT50 0410", "CONTRACT_ID")]) == [("IBAN", "KZ86 125K ZT50 0410 0100")]
+
+
+def test_phone_does_not_override_model_span():
+    text = "сумма 87011234567 тенге"
+    assert _typed(text, [_span(text, "87011234567 тенге", "FINANCIAL_FIGURE")]) == [
+        ("FINANCIAL_FIGURE", "87011234567 тенге")
+    ]
