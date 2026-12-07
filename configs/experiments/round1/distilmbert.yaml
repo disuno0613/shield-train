@@ -9,5 +9,5 @@ model:
   name: distilbert/distilbert-base-multilingual-cased
 train: {}
 job:
-  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge]
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
   spot: true

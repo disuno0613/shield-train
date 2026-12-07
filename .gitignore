@@ -6,3 +6,4 @@ __pycache__/
 configs/aws.local.yaml
 .env
 infra/cdk.out/
+/models/
