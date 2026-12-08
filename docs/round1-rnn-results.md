@@ -8,8 +8,8 @@ fp32 ONNX, p95 for 128 pre-tokens at 4 threads. One seed, default hyperparameter
 | MiniLM (softmax) | 0.944 | 0.969 | 33.9 | 449 / 113 | | |
 | BiGRU-CRF + char-BiLSTM | 0.888 | 0.958 | 4.2 | 40 / 11 | 16 | 1.3 h |
 | BiLSTM-CRF + char-CNN | 0.888 | 0.943 | 5.9 | 42 / 10 | 11 | 0.7 h |
+| ID-CNN-CRF + char-CNN | 0.851 | 0.932 | 6.7 | 42 / 13 | 10 | 0.7 h |
 | CRFsuite | 0.826 | 0.939 | 2.9 (1 thread) | 24 | | |
-| ID-CNN-CRF (diverged, see below) | 0.815 | 0.927 | 6.4 | 42 / 13 | 13 | 0.7 h |
 
 ## Reading the numbers
 
@@ -18,12 +18,18 @@ fp32 ONNX, p95 for 128 pre-tokens at 4 threads. One seed, default hyperparameter
 - **Weakest labels are the same for BiLSTM and BiGRU:** PROJECT (about 0.48) and PERSON (about 0.70).
 - **False positives are higher than the transformers':** about 7 per 1k against 2 to 5.
 
-## ID-CNN diverged
+## ID-CNN: retrained after diverging
 
-Training loss became NaN in epoch 9 and stayed NaN; dev F1 dropped to 0. The published model is the epoch-8 best (dev micro F1 0.827), which was still improving. Its numbers are a lower bound and should not be used to compare architectures until it is retrained. The cause has not been investigated.
+The first run (`qs-idcnn-crf-20261208-114659`, Cyrillic F1 0.815) had a NaN loss from epoch 9. Conv outputs in its epoch-8 weights reached about 900 to 1900, which points to unbounded growth in the shared block; the NaN itself was not reproduced. The block now has layer normalisation, and training skips a step with a non-finite gradient. The retrain had no skipped steps and stopped early (best dev micro F1 0.862 at epoch 5). The old run still appears in `data/report-round1/report.md`; ignore it.
+
+ID-CNN has the highest best dev F1 of the three but the lowest test F1. This was not investigated. It is slower and less accurate than BiGRU, so it is not worth keeping.
+
+## Convergence
+
+All three stopped early with train loss still falling and dev F1 no longer improving. More epochs at the same settings are unlikely to help.
 
 ## Jobs
 
-Training in `ap-northeast-2`, benchmarks in `eu-central-1`, image tag `5ff009134c37`. Job names are in `data/sweeps/rnn-seoul.json`.
+Training in `ap-northeast-2`, benchmarks in `eu-central-1`, image tag `5ff009134c37` (ID-CNN retrain: `239826349c22`). Job names are in `data/sweeps/rnn-seoul.json` and `rnn-idcnn-seoul.json`.
 
-BiLSTM and BiGRU are grouped under `s3://qshieldstack-bucket83908e77-e1shfl60wttw/models/round1/<model>/{torch,fp32,int8}/`. ID-CNN is not grouped.
+All three are grouped under `s3://qshieldstack-bucket83908e77-e1shfl60wttw/models/round1/<model>/{torch,fp32,int8}/`.
