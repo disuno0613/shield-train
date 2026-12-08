@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Train mDeBERTa and XLM-R with a CRF head and decide, against their round-1 softmax results, whether the CRF head is worth keeping.
+**Goal:** Train XLM-R and MiniLM with a CRF head and decide, against their round-1 softmax results, whether the CRF head is worth keeping.
 
 **Architecture:** The CRF head already exists (`TokenTagger(head="crf")`, `PartialCRF`, ONNX export with `crf.npz`, Viterbi in `OnnxPredictor`). This plan adds four experiment configs, a head comparison in the report, round support in the benchmark watcher, and the run itself.
 
@@ -12,11 +12,11 @@
 
 ## Scope and rulings
 
-- **P4-R1, two models:** `microsoft/mdeberta-v3-base` (round-1 fp32 `f1_cyrl` 0.958) and `FacebookAI/xlm-roberta-base` (0.952). They are the most accurate round-1 models. The other four are not retrained.
+- **P4-R1, two models (chosen by the user):** `FacebookAI/xlm-roberta-base` (round-1 fp32 `f1_cyrl` 0.952) and `microsoft/Multilingual-MiniLM-L12-H384` (0.944), the best balance of accuracy and latency. The other four are not retrained.
 - **P4-R2, full retrain:** each run starts from the public pretrained encoder, like round 1, not from round-1 weights. Same data (`v1`), seed (13) and epochs, so the head is the main change. `hf.train` has no warm start, and none is added.
 - **P4-R3, small search (spec 11a):** `head_lr` 1e-3 (the round-1 value) and 1e-2, because CRF transitions start at zero and may learn too slowly at 1e-3. That is 4 training runs.
 - **P4-R4, decision rule:** keep the CRF head for a model if its best CRF run, fp32, beats that model's softmax fp32 `f1_cyrl` by at least 0.005 and its p95 (128 tokens, 4 threads) is no more than 15% higher. With one seed, a smaller gain is treated as noise.
-- **Not here:** RNN/CNN-CRF models, spaCy, Flair, GLiNER, biaffine, distillation, round 3, the MLflow registry, and mDeBERTa's int8 F1 loss (0.734). These stay for a later plan.
+- **Not here:** RNN/CNN-CRF models, spaCy, Flair, GLiNER, biaffine, distillation, round 3, the MLflow registry. These stay for a later plan.
 
 ## Global Constraints
 
@@ -43,11 +43,11 @@
 ### Task 1: Round-2 configs and CRF guards
 
 **Files:**
-- Create: `configs/experiments/round2/mdeberta-crf.yaml`, `mdeberta-crf-lr1e2.yaml`, `xlmr-crf.yaml`, `xlmr-crf-lr1e2.yaml`
+- Create: `configs/experiments/round2/minilm-crf.yaml`, `minilm-crf-lr1e2.yaml`, `xlmr-crf.yaml`, `xlmr-crf-lr1e2.yaml`
 - Test: `tests/train/test_round2_configs.py`, `tests/train/test_hf.py`, `tests/export/test_onnx.py`
 
 **Interfaces:**
-- Produces: experiment names `mdeberta-round2`, `mdeberta-round2-lr1e2`, `xlmr-round2`, `xlmr-round2-lr1e2`.
+- Produces: experiment names `minilm-round2`, `minilm-round2-lr1e2`, `xlmr-round2`, `xlmr-round2-lr1e2`.
 
 - [ ] **Step 1: Write the failing config test**
 
@@ -71,7 +71,7 @@ def test_round2_is_round1_with_a_crf_head():
         assert extra == base.train
         found[cfg.name] = float(head_lr)
     assert found == {
-        "mdeberta-round2": 1e-3, "mdeberta-round2-lr1e2": 1e-2,
+        "minilm-round2": 1e-3, "minilm-round2-lr1e2": 1e-2,
         "xlmr-round2": 1e-3, "xlmr-round2-lr1e2": 1e-2,
     }
 ```
@@ -83,7 +83,7 @@ def test_round2_is_round1_with_a_crf_head():
   - `tests/train/test_hf.py::test_crf_resume_restores_transitions`: follow the existing resume test, with `head="crf"`. Assert that after a resume with all epochs done, `crf.transitions`, `crf.start` and `crf.end` in the published `model.safetensors` equal those saved by the first run.
   - `tests/export/test_onnx.py::test_crf_long_input_gets_one_tag_per_token`: build with `_train(tmp_path, tiny_dataset, backbone, "crf", max_length=32)`; for 200 tokens, assert `len(predictor.predict([tokens])[0]) == 200` for the `torch`, `fp32` and `int8` predictors from `registry.load_predictor`.
 - [ ] **Step 6: Run `uv run --no-sync pytest tests/train tests/export -q`.** Expected: all pass. `test_n_jobs_change_reuses_checkpoints` is known to be flaky; rerun it alone if it fails.
-- [ ] **Step 7: Commit** `configs/experiments/round2/` and the three test files: `feat: add round-2 CRF-head experiments for mdeberta and xlmr`.
+- [ ] **Step 7: Commit** `configs/experiments/round2/` and the three test files: `feat: add round-2 CRF-head experiments for minilm and xlmr`.
 
 ### Task 2: Softmax-versus-CRF comparison in the report
 
