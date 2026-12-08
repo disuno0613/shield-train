@@ -11,7 +11,8 @@ def test_round2_is_round1_with_a_crf_head():
         cfg = load_experiment(path)
         base = load_experiment(ROOT / "round1" / f"{path.name.split('-')[0]}.yaml")
         assert (cfg.head, cfg.round, cfg.seed) == ("crf", 2, 13)
-        assert (cfg.model, cfg.dataset_version, cfg.job) == (base.model, base.dataset_version, base.job)
+        assert (cfg.family, cfg.model, cfg.dataset_version, cfg.job) == (
+            base.family, base.model, base.dataset_version, base.job)
         extra = dict(cfg.train)
         head_lr = extra.pop("head_lr", 1e-3)
         assert extra == base.train
