@@ -92,8 +92,12 @@ def load_predictor(model_dir: Path, variant: str = "torch", threads: int = 4) ->
     family = meta["family"]
     if variant == "torch":
         return family_module(family).load(model_dir)
+    if family == "rnn":
+        from qshield.export.rnn_onnx import RnnOnnxPredictor
+
+        return RnnOnnxPredictor(model_dir, variant=variant, threads=threads)
     if family != "hf":
-        raise ValueError(f"variant {variant!r} exists only for the hf family, not {family!r}")
+        raise ValueError(f"variant {variant!r} exists only for the hf and rnn families, not {family!r}")
     from qshield.export.onnx import OnnxPredictor
 
     return OnnxPredictor(model_dir, variant=variant, threads=threads)

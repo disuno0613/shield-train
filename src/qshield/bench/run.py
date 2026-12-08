@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 def variants_for(family: str) -> tuple[str, ...]:
-    if family == "hf":
+    if family in ("hf", "rnn"):
         return ("torch", "fp32", "int8")
     if family == "crfsuite":
         return ("native",)

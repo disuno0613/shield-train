@@ -341,17 +341,22 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
             break
 
     _publish_best(ckpt_dir, model_dir)
+    if bool(hp["export_onnx"]):
+        # After publish: the export reads the published weights from model_dir on CPU. A failure raises and leaves
+        # them in place. It needs no qshield_model.json, which the runner writes after train returns.
+        from qshield.export import rnn_onnx
+
+        rnn_onnx.export_onnx(model_dir)
     metrics = {} if kk_rate is None else {"dev/kk_unk_rate": kk_rate}
     (model_dir / registry.TRAIN_METRICS_FILE).write_text(json.dumps(metrics, sort_keys=True), encoding="utf-8")
 
 
-def load_tagger(model_dir: Path) -> tuple[RnnTagger, Vocab, int]:
-    """Rebuild the tagger on CPU in eval mode. The int is ``max_length`` from the model meta."""
+def load_weights(model_dir: Path) -> tuple[RnnTagger, Vocab]:
+    """Rebuild the tagger and its vocabulary on CPU in eval mode. Reads no ``qshield_model.json``, so it works inside
+    ``train``, before the runner writes the meta."""
     from safetensors.torch import load_file
 
     model_dir = Path(model_dir)
-    meta = json.loads((model_dir / registry.META_NAME).read_text(encoding="utf-8"))
-    max_length = int(meta["config"]["train"].get("max_length", DEFAULTS["max_length"]))
     info = json.loads((model_dir / TAGGER_FILE).read_text(encoding="utf-8"))
     info["dilations"] = tuple(info["dilations"])
     arch = Arch(**info)
@@ -359,6 +364,15 @@ def load_tagger(model_dir: Path) -> tuple[RnnTagger, Vocab, int]:
     tagger = _build_tagger(arch, vocab)
     tagger.load_state_dict(load_file(str(model_dir / WEIGHTS_FILE)))
     tagger.eval()
+    return tagger, vocab
+
+
+def load_tagger(model_dir: Path) -> tuple[RnnTagger, Vocab, int]:
+    """Rebuild the tagger on CPU in eval mode. The int is ``max_length`` from the model meta."""
+    model_dir = Path(model_dir)
+    meta = json.loads((model_dir / registry.META_NAME).read_text(encoding="utf-8"))
+    max_length = int(meta["config"]["train"].get("max_length", DEFAULTS["max_length"]))
+    tagger, vocab = load_weights(model_dir)
     return tagger, vocab, max_length
 
 
