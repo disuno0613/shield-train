@@ -1,0 +1,13 @@
+# Round 2 Multilingual-MiniLM-L12-H384 with a CRF head. Same backbone, data and job as round 1; head_lr defaults to 1e-3.
+name: minilm-round2
+family: hf
+dataset_version: v1
+head: crf
+round: 2
+seed: 13
+model:
+  name: microsoft/Multilingual-MiniLM-L12-H384
+train: {}
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
+  spot: false

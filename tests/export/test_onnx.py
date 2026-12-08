@@ -167,6 +167,15 @@ def test_crf_onnx_decode_matches_torch(tiny_dataset, backbone, tmp_path):
     assert len(long_tags) == 60
 
 
+def test_crf_long_input_gets_one_tag_per_token(tiny_dataset, backbone, tmp_path):
+    """A 200-token sentence, far past max_length 32, gets one tag per token from torch, fp32 and int8 predictors."""
+    model_dir = _train(tmp_path, tiny_dataset, backbone, "crf", max_length=32)
+    tokens = ["a"] * 200
+    for variant in ("torch", "fp32", "int8"):
+        predictor = registry.load_predictor(model_dir, variant=variant, threads=1)
+        assert len(predictor.predict([tokens])[0]) == 200, variant
+
+
 def test_empty_and_long_input_fp32(tiny_dataset, backbone, tmp_path):
     model_dir = _train(tmp_path, tiny_dataset, backbone, "softmax", max_length=32)
     out = registry.load_predictor(model_dir, variant="fp32", threads=1).predict([["a"] * 400, []])

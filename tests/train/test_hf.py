@@ -263,6 +263,27 @@ def test_resume_past_last_epoch_publishes_best(tiny_dataset, backbone, tmp_path)
     _assert_loadable(fresh)
 
 
+def test_crf_resume_restores_transitions(tiny_dataset, backbone, tmp_path):
+    """A restart with every epoch already done publishes the CRF transitions, start and end the first run saved."""
+    from safetensors.torch import load_file
+
+    ckpt_dir = tmp_path / "ckpt"
+    cfg = _write_config(tmp_path, backbone, head="crf", epochs=2)
+    first = tmp_path / "model_a"
+    runner.run_training(cfg, tiny_dataset, first, ckpt_dir)
+    saved = load_file(str(first / "model.safetensors"))
+
+    resumed = tmp_path / "model_b"
+    runner.run_training(cfg, tiny_dataset, resumed, ckpt_dir)
+    restored = load_file(str(resumed / "model.safetensors"))
+
+    keys = ("crf.transitions", "crf.start", "crf.end")
+    for key in keys:
+        assert key in saved and key in restored
+        assert torch.equal(restored[key], saved[key]), key
+    assert float(saved["crf.transitions"].abs().max()) > 0.0  # trained, not the zero init
+
+
 def test_allowed_is_moved_to_the_mask_device(monkeypatch):
     # allowed_mask builds on the CPU while training keeps the batch on the GPU. CI has no GPU, so record the move.
     moves = []

@@ -1,0 +1,16 @@
+# Round 2 XLM-RoBERTa base with a CRF head, CRF head learning rate 1e-2.
+name: xlmr-round2-lr1e2
+family: hf
+dataset_version: v1
+head: crf
+round: 2
+seed: 13
+model:
+  name: FacebookAI/xlm-roberta-base
+train:
+  batch_size: 16
+  grad_accum: 2
+  head_lr: 0.01
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
+  spot: false
