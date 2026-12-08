@@ -70,6 +70,27 @@ def _bounds(n: int, max_length: int) -> list[tuple[int, int]]:
     return [(start, min(start + max_length, n)) for start in range(0, n, max_length)]
 
 
+EPOCH_POOL = 50  # batches per length-sorted pool: long enough to group lengths, short enough to keep shuffling
+
+
+def epoch_batches(lengths: list[int], batch_size: int, seed: int) -> list[list[int]]:
+    """Index batches for one epoch. Each index appears once. Indices are shuffled, then sorted by length inside
+    consecutive pools of ``batch_size * EPOCH_POOL``, so a batch holds similar lengths and little padding. The batch
+    order is shuffled last. The same seed gives the same batches."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
+    rng = random.Random(seed)
+    order = list(range(len(lengths)))
+    rng.shuffle(order)
+    pool = batch_size * EPOCH_POOL
+    batches: list[list[int]] = []
+    for start in range(0, len(order), pool):
+        block = sorted(order[start:start + pool], key=lambda i: lengths[i])
+        batches += [block[i:i + batch_size] for i in range(0, len(block), batch_size)]
+    rng.shuffle(batches)
+    return batches
+
+
 def _device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -260,6 +281,7 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
     for ex in train_ex:
         sets = allowed_tags(ex)
         train_windows += [(ex.tokens[a:b], sets[a:b]) for a, b in _bounds(len(ex.tokens), max_length)]
+    window_lengths = [len(words) for words, _ in train_windows]
     dev_tokens = [ex.tokens for ex in dev_ex]
     kk_rate = _kk_unk_rate(dev_ex, vocab)
     logger.info("dev/kk_unk_rate=%s", "n/a" if kk_rate is None else f"{kk_rate:.4f}")
@@ -289,11 +311,9 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
         if bad >= patience:  # a resumed run that had already early-stopped trains nothing more
             break
         tagger.train()
-        order = list(range(len(train_windows)))
-        random.Random(cfg.seed + epoch).shuffle(order)
         losses: list[float] = []
-        for start in range(0, len(order), batch_size):
-            batch = [train_windows[i] for i in order[start:start + batch_size]]
+        for batch_idx in epoch_batches(window_lengths, batch_size, cfg.seed + epoch):
+            batch = [train_windows[i] for i in batch_idx]
             word_ids, char_ids, lengths = _batch_tensors(vocab, [words for words, _ in batch], device)
             emissions = tagger(_word_dropout(word_ids, word_dropout), char_ids, lengths).float()
             width = emissions.shape[1]

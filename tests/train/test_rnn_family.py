@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import random
 import json
 import logging
 
@@ -160,3 +161,29 @@ def test_word_dropout_replaces_real_words_only():
     ids = torch.tensor([[2, 3, PAD]])
     assert torch.equal(rnn._word_dropout(ids, 0.0), ids)
     assert rnn._word_dropout(ids, 1.0).tolist() == [[UNK, UNK, PAD]]
+
+
+def _random_lengths(n: int, seed: int = 3) -> list[int]:
+    rng = random.Random(seed)
+    return [rng.randint(1, 100) for _ in range(n)]
+
+
+def test_epoch_batches_covers_every_index_once():
+    lengths = _random_lengths(1000)
+    batches = rnn.epoch_batches(lengths, 32, seed=1)
+    flat = [i for batch in batches for i in batch]
+    assert sorted(flat) == list(range(len(lengths)))
+    assert all(1 <= len(batch) <= 32 for batch in batches)
+
+
+def test_epoch_batches_same_seed_same_batches_other_seed_differs():
+    lengths = _random_lengths(1000)
+    assert rnn.epoch_batches(lengths, 32, seed=7) == rnn.epoch_batches(lengths, 32, seed=7)
+    assert rnn.epoch_batches(lengths, 32, seed=7) != rnn.epoch_batches(lengths, 32, seed=8)
+
+
+def test_epoch_batches_groups_similar_lengths():
+    lengths = _random_lengths(10_000)
+    batches = rnn.epoch_batches(lengths, 32, seed=2)
+    spreads = [max(lengths[i] for i in b) - min(lengths[i] for i in b) for b in batches]
+    assert sum(spreads) / len(spreads) < 5
