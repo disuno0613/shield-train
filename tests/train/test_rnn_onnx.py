@@ -148,5 +148,21 @@ def test_bench_model_reports_three_variants(model_dir, data_root):
         assert metrics[f"bench/{variant}/size_mb"] > 0, variant
         assert f"bench/{variant}/t1/len8/p50_ms" in metrics, variant
         assert f"bench/{variant}/test_realistic/f1_micro" in metrics, variant
-    # int8 does not reliably shrink the file: the BiGRU and ID-CNN graphs have ops that stay float, so their int8 file can
-    # be larger than the fp32 one. The sizes are reported, not asserted.
+    # The sizes are reported, not asserted: on these tiny models the fixed graph overhead can make int8 larger than fp32.
+
+
+def test_failed_quantize_leaves_model_dir_unchanged(data_root, tmp_path, monkeypatch):
+    model_dir = tmp_path / "model"
+    rnn.train(_cfg("bilstm", "cnn", export_onnx=False), data_root, model_dir, tmp_path / "ckpt")
+    weights = (model_dir / rnn.WEIGHTS_FILE).read_bytes()
+
+    def boom(src, dst):
+        raise RuntimeError("quantize failed")
+
+    monkeypatch.setattr(rnn_onnx, "_quantize", boom)
+    with pytest.raises(RuntimeError, match="quantize failed"):
+        rnn_onnx.export_onnx(model_dir)
+
+    assert (model_dir / rnn.WEIGHTS_FILE).read_bytes() == weights
+    assert not (model_dir / FP32_FILE).exists()
+    assert not any(model_dir.glob(".onnx-*"))

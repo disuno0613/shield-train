@@ -5,8 +5,10 @@
 and is moved into place only after every file is written, as in ``qshield.export.onnx``. The CRF parameters use the same
 ``crf.npz`` keys, and decoding uses ``viterbi_np``.
 
-int8 quantizes only MatMul, Gemm, LSTM and Gather. Conv is left out because onnxruntime's CPU provider has no
-signed-int8 ``ConvInteger``, and GRU has no dynamic quantization. So int8 saves little on BiGRU and ID-CNN models.
+int8 quantizes only MatMul, Gemm, LSTM and Gather. int8 shrinks every encoder, mainly through the word embedding table
+(Gather). GRU and Conv weights stay float, because GRU has no dynamic quantization and onnxruntime's CPU provider has no
+signed-int8 ``ConvInteger``, so their compute is not quantized. int8 files can be larger only for tiny test models,
+where the fixed graph overhead outweighs the savings.
 """
 
 from __future__ import annotations
