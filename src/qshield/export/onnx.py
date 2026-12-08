@@ -141,13 +141,14 @@ class OnnxPredictor:
 
     def predict(self, batch: list[list[str]]) -> list[list[str]]:
         results: list[list[str]] = [[] for _ in batch]
-        todo = [i for i, tokens in enumerate(batch) if tokens]
-        for start in range(0, len(todo), hf.EVAL_BATCH):
-            idx = todo[start:start + hf.EVAL_BATCH]
-            encs = [hf.align(batch[i], self._tokenizer, self._max_length) for i in idx]
+        parts = [(i, window) for i, tokens in enumerate(batch)
+                 for window in hf.split_long(tokens, self._tokenizer, self._max_length)]
+        for start in range(0, len(parts), hf.EVAL_BATCH):
+            chunk = parts[start:start + hf.EVAL_BATCH]
+            encs = [hf.align(window, self._tokenizer, self._max_length) for _, window in chunk]
             logits = self._run(encs)
-            for i, enc, emissions in zip(idx, encs, logits):
-                results[i] = self._tags(enc, emissions, len(batch[i]))
+            for (i, window), enc, emissions in zip(chunk, encs, logits):
+                results[i] += self._tags(enc, emissions, len(window))
         return results
 
     def _run(self, encs: list[hf.Encoded]) -> np.ndarray:

@@ -18,6 +18,7 @@ import math
 import os
 import random
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
     "weight_decay": 0.01,
     "max_grad_norm": 1.0,
     "export_onnx": True,
+    "checkpoint_every_s": 900,
 }
 DROPOUT = 0.1
 EVAL_BATCH = 32
@@ -101,9 +103,9 @@ def load_backbone(name: str, *, attn_implementation: str = "sdpa") -> tuple[Any,
     from transformers import AutoModel, AutoTokenizer, BertModel, PreTrainedTokenizerFast, XLMRobertaTokenizer
 
     if name == MINILM:
-        return _to_fast(XLMRobertaTokenizer.from_pretrained(name)), BertModel.from_pretrained(name)
+        return _to_fast(XLMRobertaTokenizer.from_pretrained(name)), BertModel.from_pretrained(name, dtype=torch.float32)
 
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {"dtype": torch.float32}  # some checkpoints are stored in fp16
     if "mmBERT" in name or "ModernBERT" in name:
         kwargs["attn_implementation"] = attn_implementation
     tokenizer = AutoTokenizer.from_pretrained(name)
@@ -127,6 +129,31 @@ def align(words: list[str], tokenizer: Any, max_length: int = 256) -> Encoded:
         if word_id is not None and first[word_id] is None:
             first[word_id] = pos
     return Encoded(list(enc["input_ids"]), list(enc["attention_mask"]), first)
+
+
+def split_long(words: list[str], tokenizer: Any, max_length: int) -> list[list[str]]:
+    """Cut ``words`` into consecutive windows that each fit ``max_length`` subwords, so no word is dropped at
+    inference. A single word longer than a window keeps a window of its own."""
+    if not words:
+        return []
+    pieces = [0] * len(words)
+    for word_id in tokenizer(list(words), is_split_into_words=True, add_special_tokens=False,
+                             verbose=False).word_ids():
+        pieces[word_id] += 1
+    budget = max_length - tokenizer.num_special_tokens_to_add(pair=False)
+    windows: list[list[str]] = [[]]
+    used = 0
+    for word, n in zip(words, pieces):
+        if windows[-1] and used + n > budget:
+            windows.append([])
+            used = 0
+        windows[-1].append(word)
+        used += n
+    return windows
+
+
+def _device() -> torch.device:
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 class TokenTagger(nn.Module):
@@ -189,6 +216,7 @@ def _allowed(sets: list[list[frozenset[str]]], compact: _Compact) -> torch.Tenso
     allowed = torch.stack([
         allowed_mask([token_sets[k] for k in ks], width) for token_sets, ks in zip(sets, compact.kept)
     ])
+    allowed = allowed.to(compact.mask.device)  # built on the CPU; the batch is on the GPU
     if bool((compact.mask & ~allowed.any(dim=-1)).any()):
         raise ValueError("a labelled token has an empty allowed tag set")
     return allowed
@@ -236,14 +264,15 @@ class HfPredictor:
 
     def predict(self, batch: list[list[str]]) -> list[list[str]]:
         results: list[list[str]] = [[] for _ in batch]
-        todo = [i for i, tokens in enumerate(batch) if tokens]
-        for start in range(0, len(todo), EVAL_BATCH):
-            idx = todo[start:start + EVAL_BATCH]
-            encs = [align(batch[i], self._tokenizer, self._max_length) for i in idx]
-            tags = _predict_words(self._tagger, self._pad_id, torch.device("cpu"), encs,
-                                  [len(batch[i]) for i in idx])
-            for i, row in zip(idx, tags):
-                results[i] = row
+        parts = [(i, window) for i, tokens in enumerate(batch)
+                 for window in split_long(tokens, self._tokenizer, self._max_length)]
+        device = next(self._tagger.parameters()).device
+        for start in range(0, len(parts), EVAL_BATCH):
+            chunk = parts[start:start + EVAL_BATCH]
+            encs = [align(window, self._tokenizer, self._max_length) for _, window in chunk]
+            tags = _predict_words(self._tagger, self._pad_id, device, encs, [len(window) for _, window in chunk])
+            for (i, _), row in zip(chunk, tags):
+                results[i] += row
         return results
 
 
@@ -289,11 +318,14 @@ def _restore_rng(state: dict[str, Any]) -> None:
 
 
 def _save_checkpoint(ckpt_dir: Path, *, epoch: int, tagger: TokenTagger, opt: torch.optim.Optimizer,
-                     sched: Any, best: float, bad: int) -> None:
+                     sched: Any, best: float, bad: int, step: int = 0, losses: list[float] | None = None) -> None:
+    """``epoch`` counts finished epochs; ``step`` is how far (in examples) the next one got."""
     path = ckpt_dir / CKPT_SUBDIR / CKPT_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "epoch": epoch,
+        "step": step,
+        "losses": losses or [],
         "model": tagger.state_dict(),
         "optimizer": opt.state_dict(),
         "scheduler": sched.state_dict(),
@@ -355,7 +387,7 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
     patience = int(hp["patience"])
 
     torch.manual_seed(cfg.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = _device()
     bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     tokenizer, encoder = load_backbone(name)
     tagger = TokenTagger(encoder, NUM_TAGS, cfg.head).to(device)
@@ -383,6 +415,8 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
     sched = _linear_warmup(opt, int(float(hp["warmup"]) * total_steps), total_steps)
 
     start_epoch, best, bad = 0, -1.0, 0
+    resume_step, resume_losses = 0, []
+    every_s = float(hp["checkpoint_every_s"])
     ckpt_path = ckpt_dir / CKPT_SUBDIR / CKPT_FILE
     if ckpt_path.is_file():
         payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -391,7 +425,8 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
         sched.load_state_dict(payload["scheduler"])
         _restore_rng(payload["rng"])
         start_epoch, best, bad = int(payload["epoch"]), float(payload["best_f1"]), int(payload["bad_epochs"])
-        logger.info("resumed from checkpoint after epoch %d", start_epoch)
+        resume_step, resume_losses = int(payload.get("step", 0)), list(payload.get("losses", []))
+        logger.info("resumed from checkpoint after epoch %d, example %d of the next", start_epoch, resume_step)
 
     max_norm = float(hp["max_grad_norm"])
     params = [p for p in tagger.parameters() if p.requires_grad]
@@ -401,10 +436,12 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
         tagger.train()
         order = list(range(len(train_ex)))
         random.Random(cfg.seed + epoch).shuffle(order)
-        losses: list[float] = []
+        losses: list[float] = resume_losses
+        first, resume_step, resume_losses = resume_step, 0, []
         pending = 0
+        saved_at = time.monotonic()
         opt.zero_grad()
-        for start in range(0, len(order), batch_size):
+        for start in range(first, len(order), batch_size):
             idx = order[start:start + batch_size]
             encs = [train_encs[i] for i in idx]
             with _autocast(device, bf16):
@@ -420,12 +457,22 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
             if pending == accum:
                 _step(opt, sched, params, max_norm)
                 pending = 0
+                if time.monotonic() - saved_at >= every_s:  # only on a step boundary: no gradients are pending
+                    _save_checkpoint(ckpt_dir, epoch=epoch - 1, tagger=tagger, opt=opt, sched=sched, best=best,
+                                     bad=bad, step=start + batch_size, losses=losses)
+                    saved_at = time.monotonic()
         if pending:
             _step(opt, sched, params, max_norm)
 
         mean_loss = sum(losses) / len(losses) if losses else float("nan")
+        # Before dev evaluation, so a failure there does not lose the epoch.
+        _save_checkpoint(ckpt_dir, epoch=epoch - 1, tagger=tagger, opt=opt, sched=sched, best=best, bad=bad,
+                         step=len(order), losses=losses)
+        dev_tags = []
         with _autocast(device, bf16):
-            dev_tags = _predict_words(tagger, pad_id, device, dev_encs, dev_lengths)
+            for start in range(0, len(dev_encs), batch_size):  # one batch of all of dev does not fit on the GPU
+                chunk = slice(start, start + batch_size)
+                dev_tags += _predict_words(tagger, pad_id, device, dev_encs[chunk], dev_lengths[chunk])
         f1 = split_metrics(DEV_SPLIT, dev_ex, dev_tags).get(f"{DEV_SPLIT}/f1_micro", 0.0)
         if f1 > best:
             best, bad = f1, 0
@@ -480,5 +527,5 @@ def load(model_dir: Path) -> HfPredictor:
     encoder = AutoModel.from_config(AutoConfig.from_pretrained(model_dir))
     tagger = TokenTagger(encoder, int(info["K"]), str(info["head"]))
     tagger.load_state_dict(load_file(str(model_dir / WEIGHTS_FILE)))
-    tagger.eval()
+    tagger.to(_device()).eval()
     return HfPredictor(tokenizer, tagger, max_length)

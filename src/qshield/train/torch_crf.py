@@ -13,6 +13,8 @@ A row with no ``True`` is allowed and contributes 0 to the loss and decodes to `
 
 from __future__ import annotations
 
+import functools
+
 import torch
 from torch import nn
 
@@ -41,14 +43,20 @@ def allowed_mask(sets: list[frozenset[str]], length: int) -> torch.Tensor:
         raise ValueError(f"{len(sets)} token sets do not fit in length {length}")
     num_tags = len(BIO_TAGS)
     mask = torch.ones(length, num_tags, dtype=torch.bool)
-    for t, tags in enumerate(sets):
-        row = torch.zeros(num_tags, dtype=torch.bool)
-        for tag in tags:
-            if tag not in TAG2ID:
-                raise ValueError(f"unknown tag {tag!r}")
-            row[TAG2ID[tag]] = True
-        mask[t] = row
+    if sets:
+        mask[: len(sets)] = torch.stack([_tag_row(tags) for tags in sets])
     return mask
+
+
+@functools.lru_cache(maxsize=None)
+def _tag_row(tags: frozenset[str]) -> torch.Tensor:
+    """One row of ``allowed_mask``. Cached: there are few distinct sets and millions of tokens. Do not modify it."""
+    row = torch.zeros(len(BIO_TAGS), dtype=torch.bool)
+    for tag in tags:
+        if tag not in TAG2ID:
+            raise ValueError(f"unknown tag {tag!r}")
+        row[TAG2ID[tag]] = True
+    return row
 
 
 def partial_softmax_nll(logits: torch.Tensor, allowed: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:

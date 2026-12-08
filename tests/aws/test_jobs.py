@@ -1114,3 +1114,27 @@ def test_benchmarks_output_local_path():
     )
 
     assert resolve_command(spec, local=True) == ["bench", "--out", "data/benchmarks"]
+
+
+def test_fallback_instance_types_become_instance_preferences(s):
+    spec = make_training_spec(spot=False, fallback_instance_types=["ml.g6.xlarge"])
+
+    request = build_request(spec, s, f"{ECR_CPU}:{TAG}", datetime.fromisoformat("2026-01-02T00:00:00+00:00"))
+
+    assert request["ResourceConfig"] == {
+        "VolumeSizeInGB": 50,
+        "InstancePreferences": [
+            {"InstanceType": "ml.g5.xlarge", "InstanceCount": 1},
+            {"InstanceType": "ml.g6.xlarge", "InstanceCount": 1},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"spot": True, "fallback_instance_types": ["ml.g6.xlarge"]},
+     {"spot": False, "fallback_instance_types": ["ml.g6.xlarge"] * 5}],
+)
+def test_fallback_instance_types_reject_spot_and_more_than_five(overrides):
+    with pytest.raises(JobSpecError, match="fallback_instance_types"):
+        make_training_spec(**overrides)

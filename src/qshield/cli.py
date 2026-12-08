@@ -18,6 +18,7 @@ from typing import Any, NoReturn
 import typer
 from botocore.exceptions import BotoCoreError, ClientError
 
+from qshield.aws import codebuild as codebuild_mod
 from qshield.aws import image as image_mod
 from qshield.aws.image import KINDS, DirtyTreeError
 from qshield.aws.jobs import (
@@ -80,7 +81,7 @@ dataset_app = typer.Typer(help="Immutable dataset versions in S3.", no_args_is_h
 app.add_typer(dataset_app, name="dataset")
 raw_app = typer.Typer(help="Raw-data sync with S3.", no_args_is_help=True)
 app.add_typer(raw_app, name="raw")
-image_app = typer.Typer(help="CPU container image for SageMaker jobs.", no_args_is_help=True)
+image_app = typer.Typer(help="Container images for SageMaker jobs.", no_args_is_help=True)
 app.add_typer(image_app, name="image")
 jobs_app = typer.Typer(help="SageMaker job status.", no_args_is_help=True)
 app.add_typer(jobs_app, name="jobs")
@@ -265,14 +266,27 @@ def image_build(
         "--allow-dirty",
         help="Tag a tree with uncommitted changes as <sha>-dirty.",
     ),
+    local: bool = typer.Option(False, "--local", help="Build with local Docker instead; nothing is pushed."),
 ) -> None:
-    """Build the KIND image (cpu) locally for linux/amd64."""
+    """Build the KIND image (cpu or gpu) in AWS CodeBuild and push it to ECR."""
     _check_image_kind(kind)
     try:
-        ref = image_mod.build_image(kind, image_mod.image_tag(allow_dirty))
-    except (DirtyTreeError, subprocess.CalledProcessError, OSError) as exc:
+        tag = image_mod.image_tag(allow_dirty)
+        if local:
+            ref = image_mod.build_image(kind, tag)
+        else:
+            uri = codebuild_mod.build_remote(kind, tag, AwsSettings.load(), echo=typer.echo)
+    except (
+        DirtyTreeError,
+        SettingsError,
+        codebuild_mod.RemoteBuildError,
+        ClientError,
+        BotoCoreError,
+        subprocess.CalledProcessError,
+        OSError,
+    ) as exc:
         _fail(exc)
-    typer.echo(f"built {ref}")
+    typer.echo(f"built {ref}" if local else f"pushed {uri}")
 
 
 @image_app.command("push")
@@ -284,7 +298,7 @@ def image_push(
         help="Push a tree with uncommitted changes as <sha>-dirty.",
     ),
 ) -> None:
-    """Push the locally built KIND image (cpu) to its ECR repository. Run build first."""
+    """Upload an image made with `build --local` to ECR. Slow on a home line: prefer `build`."""
     _check_image_kind(kind)
     try:
         tag = image_mod.image_tag(allow_dirty)
@@ -365,19 +379,32 @@ def train_cmd(
 ) -> None:
     """Train the experiment described by CONFIG and write its model directory."""
     _configure_logging()
+    settings = _optional_settings()
+    _use_hf_token(settings)
     try:
         run_training(
             config,
             data,
             out,
             checkpoints,
-            settings=_optional_settings(),
+            settings=settings,
             dataset_version=dataset_version,
             epochs=epochs,
         )
     except (ValueError, FileNotFoundError, *_CLI_ERRORS) as exc:
         _fail(exc)
     typer.echo(f"wrote {out}")
+
+
+def _use_hf_token(settings: AwsSettings | None) -> None:
+    """Inside a SageMaker job, authenticate Hugging Face downloads with the token secret. Public models also download
+    without it, so a failure only logs a warning."""
+    if settings is None or os.environ.get("HF_TOKEN") or not os.environ.get("QSHIELD_HF_SECRET_ID"):
+        return
+    try:
+        os.environ["HF_TOKEN"] = get_hf_token(settings)
+    except SecretError as exc:
+        logging.getLogger(__name__).warning("no Hugging Face token, downloading anonymously: %s", exc)
 
 
 @eval_app.command("regression")

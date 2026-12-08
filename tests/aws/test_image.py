@@ -228,7 +228,7 @@ def test_cli_build_refuses_dirty_tree(fake_git, monkeypatch):
     monkeypatch.setattr(
         image.subprocess, "run", lambda *a, **k: pytest.fail("docker must not run")
     )
-    result = runner.invoke(cli.app, ["image", "build", "cpu"])
+    result = runner.invoke(cli.app, ["image", "build", "cpu", "--local"])
     assert result.exit_code == 1
     assert "uncommitted" in result.output.lower() or "dirty" in result.output.lower()
 

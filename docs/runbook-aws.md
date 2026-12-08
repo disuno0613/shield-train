@@ -163,8 +163,7 @@ different tag is not in ECR and the preflight fails. A `<sha>-dirty` tag is reus
 does not identify one exact build. Prefer committing before a real build.
 
 ```
-qshield image build cpu --allow-dirty
-qshield image push cpu --allow-dirty
+qshield image build cpu --allow-dirty   # builds in AWS CodeBuild and pushes to ECR
 ```
 
 Drop `--allow-dirty` from both lines if the tree is clean.
@@ -322,8 +321,7 @@ the sweep then records that launch as an `error`. Check the table after the swee
   same `--allow-dirty` choice:
 
 ```
-qshield image build gpu --allow-dirty
-qshield image push gpu --allow-dirty
+qshield image build gpu --allow-dirty   # builds in AWS CodeBuild and pushes to ECR
 ```
 
 - `v1` is published and verified. `smoke-llm-1` verifies too (step 14).

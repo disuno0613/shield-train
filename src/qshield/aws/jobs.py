@@ -96,6 +96,8 @@ class JobSpec:
     continuous_outputs: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     dataset_version: str | None = None
+    # Training only: types SageMaker may use, in order, when instance_type has no capacity.
+    fallback_instance_types: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path | str) -> JobSpec:
@@ -141,6 +143,11 @@ def _validate(spec: JobSpec, where: str) -> None:
         fail("spot must be true or false")
     if spec.spot and spec.kind != "training":
         fail("spot is only allowed for training jobs")
+    if spec.fallback_instance_types:
+        if spec.kind != "training" or spec.spot:
+            fail("fallback_instance_types is only allowed for on-demand training jobs")
+        if len(spec.fallback_instance_types) > 4:
+            fail("fallback_instance_types takes at most 4 types (SageMaker allows 5 in all)")
     if not isinstance(spec.command, list) or not spec.command or not all(isinstance(arg, str) for arg in spec.command):
         fail("command must be a non-empty list of strings")
 
@@ -486,6 +493,14 @@ def build_request(
     stopping: dict[str, Any] = {"MaxRuntimeInSeconds": spec.max_runtime_s}
     if spec.spot:
         stopping["MaxWaitTimeInSeconds"] = 2 * spec.max_runtime_s
+    if spec.fallback_instance_types:
+        resources = {
+            "VolumeSizeInGB": spec.volume_gb,
+            "InstancePreferences": [
+                {"InstanceType": kind, "InstanceCount": spec.instance_count}
+                for kind in (spec.instance_type, *spec.fallback_instance_types)
+            ],
+        }
     request = {
         "TrainingJobName": name,
         "RoleArn": s.role_arn,
@@ -645,8 +660,7 @@ def preflight(
     tag = tag if tag is not None else image_tag(False)
     if not image_exists(s, spec.image, tag, ecr=ecr):
         problems.append(
-            f"image {image_uri(spec, s, tag)} is not in ECR: run qshield image build {spec.image}, "
-            f"then qshield image push {spec.image}"
+            f"image {image_uri(spec, s, tag)} is not in ECR: run qshield image build {spec.image}"
         )
 
     if "dataset" in spec.outputs.values():

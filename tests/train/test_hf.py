@@ -141,7 +141,7 @@ def test_hf_resume_reuses_mlflow_run(tiny_dataset, backbone, tmp_path, monkeypat
 
 
 def test_hf_predict_truncation_and_empty(tiny_dataset, backbone, tmp_path):
-    """Review focus 1 and 5 through the predictor: 400 tags with O after the cut; [] for empty input."""
+    """Review focus 1 and 5 through the predictor: one tag per word past the model limit; [] for empty input."""
     model_dir = tmp_path / "model"
     runner.run_training(_write_config(tmp_path, backbone, epochs=1, max_length=32), tiny_dataset, model_dir,
                         tmp_path / "ckpt")
@@ -149,7 +149,6 @@ def test_hf_predict_truncation_and_empty(tiny_dataset, backbone, tmp_path):
 
     out = predictor.predict([["a"] * 400, []])
     assert len(out[0]) == 400
-    assert out[0][-1] == "O"
     assert out[1] == []
 
 
@@ -192,8 +191,9 @@ def test_round1_configs_load():
     for name in names:
         cfg = load_experiment(root / f"{name}.yaml")
         assert cfg.family == FAMILY and cfg.head == "softmax"
-        assert cfg.job.spot is True
-        assert cfg.job.instance_types == ["ml.g6.xlarge", "ml.g5.xlarge", "ml.g6e.xlarge"]
+        assert cfg.job.spot is False
+        sizes = ("xlarge", "2xlarge")
+        assert cfg.job.instance_types == [f"ml.{f}.{s}" for s in sizes for f in ("g6", "g5", "g6e")]
         if name in ("mdeberta", "xlmr", "mmbert-base"):
             assert cfg.train["batch_size"] == 16 and cfg.train["grad_accum"] == 2
 
@@ -261,3 +261,101 @@ def test_resume_past_last_epoch_publishes_best(tiny_dataset, backbone, tmp_path)
     runner.run_training(_write_config(tmp_path, backbone, epochs=2), tiny_dataset, fresh, ckpt_dir)
     assert (fresh / "model.safetensors").is_file()
     _assert_loadable(fresh)
+
+
+def test_allowed_is_moved_to_the_mask_device(monkeypatch):
+    # allowed_mask builds on the CPU while training keeps the batch on the GPU. CI has no GPU, so record the move.
+    moves = []
+
+    class Spy(torch.Tensor):
+        def to(self, *args, **kwargs):
+            moves.append(args[0])
+            return super().to(*args, **kwargs)
+
+    real = hf.allowed_mask
+    monkeypatch.setattr(hf, "allowed_mask", lambda sets, width: real(sets, width).as_subclass(Spy))
+    compact = hf._Compact(torch.zeros(1, 1, len(BIO_TAGS)), torch.ones(1, 1, dtype=torch.bool), [[0]])
+    hf._allowed([[frozenset({"O"})]], compact)
+    assert moves == [compact.mask.device]
+
+
+def test_dev_evaluation_is_batched(tiny_dataset, backbone, tmp_path, monkeypatch):
+    # The whole dev split (21,703 rows) in one forward ran a 24 GiB GPU out of memory.
+    from qshield.train.config import load_experiment
+
+    sizes = []
+    real = hf._forward
+
+    def spy(tagger, pad_id, device, encs):
+        sizes.append(len(encs))
+        return real(tagger, pad_id, device, encs)
+
+    monkeypatch.setattr(hf, "_forward", spy)
+    cfg = load_experiment(_write_config(tmp_path, backbone, epochs=1, batch_size=2))
+    hf.train(cfg, tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    assert max(sizes) == 2
+
+
+def test_half_precision_checkpoint_loads_as_float32(backbone, tmp_path):
+    # transformers keeps the checkpoint's dtype by default; fp16 weights break AdamW and the CPU forward.
+    tokenizer, encoder = hf.load_backbone(backbone)
+    half = tmp_path / "half"
+    encoder.half().save_pretrained(half)
+    tokenizer.save_pretrained(half)
+    assert {p.dtype for p in hf.load_backbone(str(half))[1].parameters()} == {torch.float32}
+
+
+def test_long_sentences_are_tagged_in_windows(tiny_dataset, backbone, tmp_path, monkeypatch):
+    # Words past max_length used to be tagged O without ever reaching the model.
+    cfg = _write_config(tmp_path, backbone, epochs=1, max_length=32)
+    runner.run_training(cfg, tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    predictor = registry.load_predictor(tmp_path / "model")
+    seen = []
+    real = hf._forward
+
+    def spy(tagger, pad_id, device, encs):
+        seen.extend(sum(pos is not None for pos in enc.first_subword) for enc in encs)
+        assert all(len(enc.input_ids) <= 32 for enc in encs)
+        return real(tagger, pad_id, device, encs)
+
+    monkeypatch.setattr(hf, "_forward", spy)
+    out = predictor.predict([["a"] * 100, [], ["b"]])
+    assert [len(row) for row in out] == [100, 0, 1]
+    assert sum(seen) == 101
+
+
+def test_loaded_model_goes_to_the_available_device(tiny_dataset, backbone, tmp_path, monkeypatch):
+    # Evaluation after training ran on the CPU of a billed GPU instance.
+    cfg = _write_config(tmp_path, backbone, epochs=1)
+    runner.run_training(cfg, tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    asked = []
+    monkeypatch.setattr(hf, "_device", lambda: asked.append(True) or torch.device("cpu"))
+    registry.load_predictor(tmp_path / "model").predict([["a"]])
+    assert asked
+
+
+@pytest.mark.parametrize("crash_in", ["batches", "dev"])
+def test_restart_resumes_inside_an_epoch(tiny_dataset, backbone, tmp_path, monkeypatch, crash_in):
+    from qshield.train.config import load_experiment
+
+    cfg = load_experiment(_write_config(tmp_path, backbone, epochs=1, batch_size=2, checkpoint_every_s=0))
+    forwards = []
+    real = hf._forward
+
+    def crashing(tagger, pad_id, device, encs):
+        forwards.append(tagger.training)
+        if (crash_in == "batches" and len(forwards) == 3) or (crash_in == "dev" and not tagger.training):
+            raise KeyboardInterrupt
+        return real(tagger, pad_id, device, encs)
+
+    monkeypatch.setattr(hf, "_forward", crashing)
+    with pytest.raises(KeyboardInterrupt):
+        hf.train(cfg, tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    total = sum(forwards)
+
+    forwards.clear()
+    monkeypatch.setattr(hf, "_forward", lambda *a: forwards.append(a[0].training) or real(*a))
+    hf.train(cfg, tiny_dataset, tmp_path / "model2", tmp_path / "ckpt")
+    batches = math.ceil(len((tiny_dataset / "train.jsonl").read_text(encoding="utf-8").splitlines()) / 2)
+    assert sum(forwards) == batches - (2 if crash_in == "batches" else total)
+    assert (tmp_path / "model2" / "model.safetensors").is_file()

@@ -21,7 +21,7 @@ ml = [
     "tokenizers",
     "accelerate",
     "safetensors",
-    "sentencepiece",
+    "sentencepiece<0.2.2",  # 0.2.3 needs protobuf 7
     "protobuf",
     "sklearn-crfsuite>=0.5",
     "seqeval",

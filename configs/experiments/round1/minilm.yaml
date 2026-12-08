@@ -10,4 +10,4 @@ model:
 train: {}
 job:
   instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
-  spot: true
+  spot: false

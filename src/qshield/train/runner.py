@@ -169,6 +169,7 @@ def _evaluate(data_root: Path, predictor: registry.Predictor) -> tuple[dict[str,
         if split == TRAIN_SPLIT:
             continue
         examples = load_split(data_root, split)
+        logger.info("evaluating %s (%d examples)", split, len(examples))
         pred = _predict(predictor, examples)
         metrics.update(split_metrics(split, examples, pred))
         split_pipe, split_confusion = pipeline_metrics(split, examples, pred)

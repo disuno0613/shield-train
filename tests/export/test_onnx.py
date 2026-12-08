@@ -155,7 +155,7 @@ def test_int8_close_to_fp32(tiny_dataset, backbone, tmp_path):
 
 def test_crf_onnx_decode_matches_torch(tiny_dataset, backbone, tmp_path):
     """For a CRF head, ONNX fp32 emissions decoded with viterbi_np give the tags of PartialCRF.decode on torch
-    emissions. Truncated words (max_length 32) are O in both."""
+    emissions. Input longer than max_length 32 is read in the same windows by both."""
     model_dir = _train(tmp_path, tiny_dataset, backbone, "crf", max_length=32)
     long_sentence = ["a"] * 60
     sentences = _sentences(tiny_dataset) + [long_sentence, []]
@@ -164,13 +164,13 @@ def test_crf_onnx_decode_matches_torch(tiny_dataset, backbone, tmp_path):
     assert onnx_tags == torch_tags
     assert onnx_tags[-1] == []
     long_tags = onnx_tags[-2]
-    assert len(long_tags) == 60 and long_tags[-1] == "O"
+    assert len(long_tags) == 60
 
 
 def test_empty_and_long_input_fp32(tiny_dataset, backbone, tmp_path):
     model_dir = _train(tmp_path, tiny_dataset, backbone, "softmax", max_length=32)
     out = registry.load_predictor(model_dir, variant="fp32", threads=1).predict([["a"] * 400, []])
-    assert len(out[0]) == 400 and out[0][-1] == "O"
+    assert len(out[0]) == 400
     assert out[1] == []
 
 
