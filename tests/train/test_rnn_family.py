@@ -13,6 +13,7 @@ import torch
 from qshield.labels import BIO_TAGS
 from qshield.train import registry
 from qshield.train.config import ExperimentConfig, JobConfig
+from qshield.train import torch_crf
 from qshield.train.families import rnn
 from qshield.train.rnn.vocab import PAD, UNK
 
@@ -194,3 +195,20 @@ def test_epoch_batches_groups_similar_lengths():
     batches = rnn.epoch_batches(lengths, 32, seed=2)
     spreads = [max(lengths[i] for i in b) - min(lengths[i] for i in b) for b in batches]
     assert sum(spreads) / len(spreads) < 5
+
+
+def test_non_finite_gradient_step_is_skipped(tiny_dataset, tmp_path, caplog, monkeypatch):
+    real = torch_crf.PartialCRF.nll
+    calls = []
+
+    def nll(self, emissions, allowed, mask):
+        calls.append(1)
+        loss = real(self, emissions, allowed, mask)
+        return loss * float("nan") if len(calls) == 1 else loss
+
+    monkeypatch.setattr(torch_crf.PartialCRF, "nll", nll)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        rnn.train(_cfg(), tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    assert "skipped 1 step" in caplog.text
+    tagger = rnn.load_weights(tmp_path / "model")[0]
+    assert all(torch.isfinite(p).all() for p in tagger.parameters())

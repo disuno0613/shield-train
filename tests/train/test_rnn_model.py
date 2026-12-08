@@ -101,3 +101,18 @@ def test_unknown_encoder_is_rejected():
 def test_unknown_char_encoder_is_rejected():
     with pytest.raises(ValueError):
         Arch("bilstm", "gru")
+
+
+def test_idcnn_activations_stay_bounded_when_conv_weights_grow():
+    """Without normalisation the shared block compounds over 12 conv applications and diverged in training."""
+    torch.manual_seed(0)
+    v = build_vocab(SENTS, min_freq=1)
+    model = RnnTagger(Arch("idcnn", "cnn"), len(v.words) + 2, len(v.chars) + 2, len(BIO_TAGS)).eval()
+    with torch.no_grad():
+        for conv in model.convs:
+            conv.weight *= 10
+    seen = []
+    model.classifier.register_forward_hook(lambda module, args, out: seen.append(float(args[0].abs().max())))
+    with torch.no_grad():
+        model(*(torch.from_numpy(a) for a in v.encode(SENTS)))
+    assert seen[0] < 100

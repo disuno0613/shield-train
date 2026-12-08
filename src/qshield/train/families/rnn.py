@@ -313,6 +313,7 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
             break
         tagger.train()
         losses: list[float] = []
+        skipped = 0
         for batch_idx in epoch_batches(window_lengths, batch_size, cfg.seed + epoch):
             batch = [train_windows[i] for i in batch_idx]
             word_ids, char_ids, lengths = _batch_tensors(vocab, [words for words, _ in batch], device)
@@ -323,10 +324,15 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
             loss = tagger.crf.nll(emissions, allowed, mask)
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, max_norm)
+            grad_norm = torch.nn.utils.clip_grad_norm_(params, max_norm)
+            if not torch.isfinite(grad_norm):  # one such step would turn every weight into NaN
+                skipped += 1
+                continue
             opt.step()
             losses.append(float(loss.detach()))
 
+        if skipped:
+            logger.warning("epoch %d: skipped %d step(s) with a non-finite gradient", epoch, skipped)
         mean_loss = sum(losses) / len(losses) if losses else float("nan")
         dev_tags = _tag_sentences(tagger, vocab, device, dev_tokens, max_length)
         f1 = split_metrics(DEV_SPLIT, dev_ex, dev_tags).get(f"{DEV_SPLIT}/f1_micro", 0.0)

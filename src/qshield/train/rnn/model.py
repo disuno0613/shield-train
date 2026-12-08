@@ -102,6 +102,8 @@ class RnnTagger(nn.Module):
             self.convs = nn.ModuleList(
                 nn.Conv1d(arch.filters, arch.filters, kernel_size=3, padding=d, dilation=d) for d in arch.dilations
             )
+            # Without normalisation the shared block's activations compound over every application and diverge.
+            self.norms = nn.ModuleList(nn.LayerNorm(arch.filters) for _ in arch.dilations)
             out_dim = arch.filters
         else:
             cell = nn.LSTM if arch.encoder == "bilstm" else nn.GRU
@@ -133,12 +135,12 @@ class RnnTagger(nn.Module):
         return self.classifier(self.dropout(h))
 
     def _idcnn(self, x: torch.Tensor, lengths: torch.Tensor, length: int) -> torch.Tensor:
-        """Apply the dilated block ``iterations`` times with shared weights, zeroing padded positions after each conv."""
+        """Apply the dilated block ``iterations`` times with shared weights, normalising each position and zeroing padding after each conv."""
         mask = (torch.arange(length, device=x.device).unsqueeze(0) < lengths.unsqueeze(1)).unsqueeze(2)  # [B,T,1]
         mask = mask.to(x.dtype)
         h = x * mask
         for _ in range(self.arch.iterations):
-            for conv in self.convs:
+            for conv, norm in zip(self.convs, self.norms):
                 y = conv(h.transpose(1, 2)).transpose(1, 2)
-                h = F.relu(y) * mask
+                h = F.relu(norm(y)) * mask
         return h
