@@ -43,7 +43,7 @@ def job_spec_for(
 
     ``cfg`` is expected to carry any overrides already. ``dataset_version`` and ``epochs`` are the same overrides given
     as flags, so the trainer in the container applies them too: the image holds its own copy of the config file.
-    The image is ``gpu`` for the hf family and ``cpu`` otherwise.
+    The image is ``gpu`` for the hf and rnn families and ``cpu`` otherwise.
     """
     command = ["train", cfg_path, "--data", "{input:dataset}", "--out", "{model}", "--checkpoints", "{checkpoints}"]
     if dataset_version is not None:
@@ -53,7 +53,7 @@ def job_spec_for(
     return JobSpec(
         name=cfg.name,
         kind="training",
-        image="gpu" if cfg.family == "hf" else "cpu",
+        image="gpu" if cfg.family in ("hf", "rnn") else "cpu",
         instance_type=instance_type,
         max_runtime_s=cfg.job.max_runtime_s,
         volume_gb=cfg.job.volume_gb,

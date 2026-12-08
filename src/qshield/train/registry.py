@@ -29,6 +29,7 @@ TRAIN_METRICS_FILE = "train_metrics.json"
 FAMILIES: dict[str, str] = {
     "crfsuite": "qshield.train.families.crfsuite",
     "hf": "qshield.train.families.hf",
+    "rnn": "qshield.train.families.rnn",
 }
 
 

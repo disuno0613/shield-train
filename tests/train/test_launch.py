@@ -152,6 +152,21 @@ def test_apply_overrides_rejects_epochs_for_crfsuite():
         apply_overrides(make_cfg(family="crfsuite", types=("ml.c7i.4xlarge",)), epochs=2)
 
 
+def test_apply_overrides_sets_epochs_for_rnn():
+    cfg = make_cfg(name="bilstm-round1", family="rnn", train={"batch_size": 8})
+    out = apply_overrides(cfg, epochs=1)
+
+    assert out.train == {"batch_size": 8, "epochs": 1}
+    assert cfg.train == {"batch_size": 8}
+
+
+def test_job_spec_for_rnn_uses_gpu_image():
+    cfg = make_cfg(name="bilstm-round1", family="rnn")
+    spec = job_spec_for(cfg, "configs/experiments/round1/bilstm.yaml", "ml.g6.xlarge")
+
+    assert spec.image == "gpu"
+
+
 # Sweep planning
 
 

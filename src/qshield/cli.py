@@ -374,7 +374,7 @@ def train_cmd(
         None, "--dataset-version", help="Override dataset_version from CONFIG (set by launch-experiment)."
     ),
     epochs: int | None = typer.Option(
-        None, "--epochs", min=1, help="Override train.epochs from CONFIG; hf family only (set by launch-experiment)."
+        None, "--epochs", min=1, help="Override train.epochs from CONFIG; hf and rnn families only (set by launch-experiment)."
     ),
 ) -> None:
     """Train the experiment described by CONFIG and write its model directory."""
@@ -569,7 +569,7 @@ def launch_experiment_cmd(
     dataset_version: str | None = typer.Option(
         None, "--dataset-version", help="Train on this dataset version instead of the one in CONFIG."
     ),
-    epochs: int | None = typer.Option(None, "--epochs", min=1, help="Override train.epochs (hf family only)."),
+    epochs: int | None = typer.Option(None, "--epochs", min=1, help="Override train.epochs (hf and rnn families only)."),
     resume_from: str | None = typer.Option(
         None,
         "--resume-from",
