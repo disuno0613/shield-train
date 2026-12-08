@@ -221,3 +221,96 @@ def test_cli_report(tmp_path):
     assert r.exit_code == 0, r.output
     assert (out / "report.md").is_file() and (out / "pareto.png").is_file()
     assert Path(out / "report.md").read_text(encoding="utf-8").count("job-hf") >= 1
+
+
+CRF2_TAGS = {"family": "crfsuite", "head": "crf", "round": "2", "dataset_version": "v1", "model_name": "xlmr"}
+
+
+def _section(text: str, title: str) -> list[str]:
+    """The lines of one ``## `` section, from its title up to the next section."""
+    lines = text.splitlines()
+    start = lines.index(title)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return lines[start:end]
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _tables(section: list[str]) -> list[list[list[str]]]:
+    """Each markdown table of a section as a list of rows of cells, the separator row left out. Header is row 0."""
+    tables: list[list[list[str]]] = []
+    current: list[list[str]] = []
+    for line in section:
+        if line.startswith("|"):
+            if "---" not in line:
+                current.append(_cells(line))
+        elif current:
+            tables.append(current)
+            current = []
+    if current:
+        tables.append(current)
+    return tables
+
+
+def test_baseline_round_is_kept():
+    train = [
+        Run("job-r1", {**HF_TAGS, "round": "1"}, train_metrics(0.8, f1_cyrl=0.8)),
+        Run("job-r2", {**HF_TAGS, "round": "2"}, train_metrics(0.8, f1_cyrl=0.8)),
+        Run("job-r3", {**HF_TAGS, "round": "3"}, train_metrics(0.8, f1_cyrl=0.8)),
+    ]
+    rows = report.collect(train, [], round_tag="2", baseline_round="1")
+    assert {r.model for r in rows} == {"job-r1", "job-r2"}
+
+
+def test_head_comparison_pairs_by_model_name_and_variant(tmp_path):
+    bench = [
+        Run("job-soft-r1", HF_TAGS, bench_metrics("fp32", 0.950, t4_p95=100.0)),
+        Run("crf-a", CRF2_TAGS, bench_metrics("fp32", 0.956, t4_p95=104.0)),
+        Run("crf-b", CRF2_TAGS, bench_metrics("fp32", 0.948, t4_p95=103.0)),
+    ]
+    rows = report.collect([], bench, round_tag="2", baseline_round="1")
+    report.write_report(rows, tmp_path, round_tag="2")
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    summary, per_label = _tables(_section(text, "## CRF head vs softmax"))
+    assert summary[0] == [
+        "Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
+        "CRF p95 128 ms", "p95 change",
+    ]
+    assert len(summary) == 3  # header plus one row per CRF run
+    assert ["xlmr", "fp32", "0.950", "0.956", "+0.006", "100.0", "104.0", "+4%"] in summary
+    assert ["xlmr", "fp32", "0.950", "0.948", "-0.002", "100.0", "103.0", "+3%"] in summary
+
+    assert per_label[0] == ["Model", "Variant", "PERSON"]
+    assert ["xlmr", "fp32", "+0.006"] in per_label
+    assert ["xlmr", "fp32", "-0.002"] in per_label
+
+
+def test_head_comparison_without_baseline_shows_dash(tmp_path):
+    bench = [Run("crf-solo", CRF2_TAGS, bench_metrics("fp32", 0.900, t4_p95=50.0))]
+    rows = report.collect([], bench, round_tag="2")
+    report.write_report(rows, tmp_path, round_tag="2")
+    section = _section((tmp_path / "report.md").read_text(encoding="utf-8"), "## CRF head vs softmax")
+    summary = _tables(section)[0]
+    assert summary[1:] == [["xlmr", "fp32", "-", "0.900", "-", "-", "50.0", "-"]]
+
+
+def test_head_comparison_says_so_without_crf_rows(tmp_path):
+    report.write_report([row("a", 0.9, 100.0)], tmp_path, round_tag="1")
+    section = _section((tmp_path / "report.md").read_text(encoding="utf-8"), "## CRF head vs softmax")
+    assert any("nothing to compare" in line for line in section)
+
+
+def test_cli_report_accepts_baseline_round(tmp_path):
+    bench = tmp_path / "bench"
+    bench.mkdir()
+    (bench / "crf-a.json").write_text(json.dumps({
+        "train_job": "crf-a", "tags": CRF2_TAGS, "params": {},
+        "metrics": bench_metrics("fp32", 0.956, t4_p95=104.0),
+    }), encoding="utf-8")
+    out = tmp_path / "out"
+    r = CliRunner().invoke(app, ["report", "--round", "2", "--baseline-round", "1", "--out", str(out),
+                                 "--bench", str(bench), "--models", str(tmp_path / "none")])
+    assert r.exit_code == 0, r.output
+    assert "## CRF head vs softmax" in (out / "report.md").read_text(encoding="utf-8")

@@ -75,6 +75,7 @@ class Row:
     latency_threads: int | None
     size_mb: float | None
     rss_mb: float | None
+    model_name: str = ""
 
 
 # --- loading -----------------------------------------------------------------------------------------------------
@@ -149,11 +150,11 @@ def _refuse_duplicates(runs: list[Run], what: str) -> None:
         seen.add(run.job)
 
 
-def _keep_round(runs: list[Run], round_tag: str | None) -> list[Run]:
-    if round_tag is None:
+def _keep_round(runs: list[Run], round_tags: set[str] | None) -> list[Run]:
+    if round_tags is None:
         return list(runs)
     # A run with no round tag cannot be placed in a round, so it is kept.
-    return [run for run in runs if run.tags.get("round", round_tag) == round_tag]
+    return [run for run in runs if "round" not in run.tags or run.tags["round"] in round_tags]
 
 
 def _scope(metrics: dict[str, float], prefix: str) -> dict[str, float]:
@@ -193,6 +194,7 @@ def _row(run: Run, variant: str, scope: dict[str, float], size_mb: float | None)
         latency_threads=threads,
         size_mb=size_mb,
         rss_mb=rss,
+        model_name=run.tags.get("model_name", ""),
     )
 
 
@@ -207,12 +209,17 @@ def _bench_rows(run: Run) -> list[Row]:
     return rows
 
 
-def collect(train_runs: list[Run], bench_runs: list[Run], *, round_tag: str | None = None) -> list[Row]:
+def collect(
+    train_runs: list[Run], bench_runs: list[Run], *, round_tag: str | None = None, baseline_round: str | None = None,
+) -> list[Row]:
     """Rows for every (job, variant). Bench reports supply the variant rows of their job; a training run without a
     bench report gets one row for its own variant, with blank latency and size. Rows are sorted by model and variant.
+    With ``round_tag``, only that round's runs are kept, plus those of ``baseline_round`` when it is given (the softmax
+    runs that a CRF row is compared with).
     """
-    train = _keep_round(train_runs, round_tag)
-    bench = _keep_round(bench_runs, round_tag)
+    round_tags = None if round_tag is None else {round_tag, *([baseline_round] if baseline_round else [])}
+    train = _keep_round(train_runs, round_tags)
+    bench = _keep_round(bench_runs, round_tags)
     _refuse_duplicates(train, "training run")
     _refuse_duplicates(bench, "bench report")
 
@@ -258,6 +265,24 @@ def _int8_pairs(rows: list[Row]) -> list[tuple[Row, Row]]:
     return [(v["fp32"], v["int8"]) for _, v in sorted(by_model.items()) if "fp32" in v and "int8" in v]
 
 
+def _head_pairs(rows: list[Row]) -> list[tuple[Row, Row | None]]:
+    """Each CRF row with its softmax baseline: the softmax row of the same model name and variant from another round.
+    A CRF row is never a baseline. The baseline is None when there is none."""
+    pairs: list[tuple[Row, Row | None]] = []
+    for crf in rows:
+        if crf.head != "crf":
+            continue
+        baseline = None
+        if crf.model_name:
+            baseline = next((
+                r for r in rows
+                if r.head == "softmax" and r.model_name == crf.model_name and r.variant == crf.variant
+                and r.round != crf.round
+            ), None)
+        pairs.append((crf, baseline))
+    return pairs
+
+
 # --- output ------------------------------------------------------------------------------------------------------
 
 
@@ -273,6 +298,12 @@ def _latency_cell(row: Row) -> str:
     if row.latency_ms is None:
         return "-"
     return f"{row.latency_ms:.1f} ({row.latency_threads} thr)"
+
+
+def _pct(value: float | None, base: float | None) -> str:
+    if value is None or base is None or base == 0:
+        return "-"
+    return f"{(value - base) / base * 100:+.0f}%"
 
 
 def _ceiling_cell(row: Row) -> str:
@@ -345,6 +376,39 @@ def _markdown(rows: list[Row], round_tag: str) -> str:
         ))
     else:
         lines.append("No model has both an fp32 and an int8 row.")
+    lines.append("")
+
+    lines.append("## CRF head vs softmax")
+    lines.append("")
+    heads = _head_pairs(rows)
+    if heads:
+        body = [[
+            (crf.model_name or crf.model), crf.variant,
+            _num(sm.f1_cyrl) if sm else "-", _num(crf.f1_cyrl), _delta(crf.f1_cyrl, sm.f1_cyrl if sm else None),
+            _num(sm.p95_128_t4, 1) if sm else "-", _num(crf.p95_128_t4, 1),
+            _pct(crf.p95_128_t4, sm.p95_128_t4 if sm else None),
+        ] for crf, sm in heads]
+        lines.extend(_table(
+            ["Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
+             "CRF p95 128 ms", "p95 change"],
+            body,
+        ))
+        lines.append("")
+        lines.append("### Per-label F1 delta (CRF minus softmax)")
+        lines.append("")
+        based = [(crf, sm) for crf, sm in heads if sm is not None]
+        labels = sorted({label for crf, sm in based for label in {**crf.f1_per_label, **sm.f1_per_label}})
+        if not based:
+            lines.append("No CRF row has a softmax baseline.")
+        elif labels:
+            body = [[(crf.model_name or crf.model), crf.variant] + [
+                _delta(crf.f1_per_label.get(label), sm.f1_per_label.get(label)) for label in labels
+            ] for crf, sm in based]
+            lines.extend(_table(["Model", "Variant", *labels], body))
+        else:
+            lines.append("No per-label F1 in the reports.")
+    else:
+        lines.append("No CRF head row: nothing to compare.")
     lines.append("")
 
     labels = sorted({label for r in rows for label in r.f1_per_label})

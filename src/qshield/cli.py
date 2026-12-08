@@ -469,13 +469,20 @@ def report_cmd(
         None, "--bench", help="Directory with bench <train-job>.json reports, searched recursively. Repeat for more. "
                               "Default: benchmarks/.",
     ),
+    baseline_round: int | None = typer.Option(
+        None, "--baseline-round", min=1,
+        help="Round whose softmax runs are the baseline of the CRF rows in --round. Its runs are kept in the report.",
+    ),
 ) -> None:
     """Write the round quality-versus-latency report (report.md and pareto.png) from local JSON files only. No MLflow
     and no AWS: a model with training metrics but no bench report still appears, with blank latency."""
     try:
         train_runs = round_report.load_train_runs(models or [Path("models")])
         bench_runs = round_report.load_bench_runs(bench or [Path("benchmarks")])
-        rows = round_report.collect(train_runs, bench_runs, round_tag=str(round_no))
+        rows = round_report.collect(
+            train_runs, bench_runs, round_tag=str(round_no),
+            baseline_round=None if baseline_round is None else str(baseline_round),
+        )
         written = round_report.write_report(rows, out, round_tag=str(round_no))
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         _fail(exc)
