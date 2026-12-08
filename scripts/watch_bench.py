@@ -1,8 +1,10 @@
 """Benchmark each training job of a sweep as soon as it completes, then rank the models.
 
-    python scripts/watch_bench.py data/sweeps/<timestamp>.json [cpu-image-tag] [round]
+    python scripts/watch_bench.py data/sweeps/<timestamp>.json [cpu-image-tag | -] [round]
 
-Without a tag (or with an empty one), each benchmark uses the tag of its training job's image.
+Without a tag (pass "-" or ""), each benchmark uses the tag of its training job's image.
+PowerShell 5.1 drops an empty "" argument, so use "-" there: for a sweep with round 2 it is
+`watch_bench.py sweep.json - 2`. An all-digit tag is refused, because it is the round.
 The round defaults to 1; round 2 also keeps the round-1 softmax runs as the baseline.
 
 A bench report already in s3://<bucket>/benchmarks/ means the job is done, so the script can be stopped and rerun.
@@ -57,8 +59,16 @@ def leaderboard(s3, bucket: str, round_no: int) -> None:
         print(f"{i:>2} {r.model:45} {r.variant:7} {r.f1_cyrl or 0:7.3f} {r.pipe_f1_realistic or 0:7.3f} {latency:>7}")
 
 
-def main(sweep_file: str, bench_tag: str | None = None, round_arg: str = "1") -> None:
-    round_no = int(round_arg)
+def parse_args(args: list[str]) -> tuple[str | None, int]:
+    """Read the optional [tag] and [round] that follow the sweep file; return (bench_tag, round_no)."""
+    tag = args[0] if args else ""
+    round_arg = args[1] if len(args) > 1 else "1"
+    if tag.isdigit():
+        raise SystemExit(f"tag {tag!r} is all digits: pass the image tag, or '-' for none, then the round")
+    return (None if tag in ("", "-") else tag), int(round_arg)
+
+
+def main(sweep_file: str, bench_tag: str | None, round_no: int) -> None:
     out = out_dir(round_no)
     settings = AwsSettings.load()
     session = settings.session()
@@ -126,4 +136,5 @@ def main(sweep_file: str, bench_tag: str | None = None, round_arg: str = "1") ->
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:4])
+    sweep_file, *rest = sys.argv[1:]
+    main(sweep_file, *parse_args(rest))

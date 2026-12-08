@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("watch_bench", Path(__file__).parents[1] / "scripts" / "watch_bench.py")
 watch_bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(watch_bench)
@@ -66,3 +68,23 @@ def test_leaderboard_round2_writes_report_with_baseline_row(tmp_path, monkeypatc
     assert "job-r2" in text
     assert "job-r1" in text  # the round-1 softmax baseline is kept beside the round-2 CRF rows
     assert not (tmp_path / "data" / "report-round1").exists()
+
+
+def test_empty_or_dash_tag_means_no_tag_and_round_from_the_next_argument():
+    # PowerShell 5.1 drops an empty "" argument, so "-" stands for it too.
+    assert watch_bench.parse_args(["-", "2"]) == (None, 2)
+    assert watch_bench.parse_args(["", "2"]) == (None, 2)
+
+
+def test_a_tag_alone_means_round_1():
+    assert watch_bench.parse_args(["abc123"]) == ("abc123", 1)
+
+
+def test_no_arguments_means_no_tag_and_round_1():
+    assert watch_bench.parse_args([]) == (None, 1)
+
+
+def test_an_all_digit_tag_is_rejected_before_any_aws_call():
+    # With the "" dropped by PowerShell, "2" lands in the tag slot; it is the round, not a tag.
+    with pytest.raises(SystemExit, match="round"):
+        watch_bench.parse_args(["2"])
