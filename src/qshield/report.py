@@ -266,11 +266,12 @@ def _int8_pairs(rows: list[Row]) -> list[tuple[Row, Row]]:
 
 
 def _head_pairs(rows: list[Row]) -> list[tuple[Row, Row | None]]:
-    """Each CRF row with its softmax baseline: the softmax row of the same model name and variant from another round.
-    A CRF row is never a baseline. The baseline is None when there is none."""
+    """Each CRF-head row (family ``hf``, head ``crf``) with its softmax baseline: the softmax row of the same model name
+    and variant from another round. A CRF row is never a baseline, and a crfsuite run is not a CRF-head row. The
+    baseline is None when there is none."""
     pairs: list[tuple[Row, Row | None]] = []
     for crf in rows:
-        if crf.head != "crf":
+        if crf.head != "crf" or crf.family != "hf":
             continue
         baseline = None
         if crf.model_name:
@@ -383,13 +384,13 @@ def _markdown(rows: list[Row], round_tag: str) -> str:
     heads = _head_pairs(rows)
     if heads:
         body = [[
-            (crf.model_name or crf.model), crf.variant,
+            crf.model, (crf.model_name or "-"), crf.variant,
             _num(sm.f1_cyrl) if sm else "-", _num(crf.f1_cyrl), _delta(crf.f1_cyrl, sm.f1_cyrl if sm else None),
             _num(sm.p95_128_t4, 1) if sm else "-", _num(crf.p95_128_t4, 1),
             _pct(crf.p95_128_t4, sm.p95_128_t4 if sm else None),
         ] for crf, sm in heads]
         lines.extend(_table(
-            ["Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
+            ["Job", "Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
              "CRF p95 128 ms", "p95 change"],
             body,
         ))
@@ -401,10 +402,10 @@ def _markdown(rows: list[Row], round_tag: str) -> str:
         if not based:
             lines.append("No CRF row has a softmax baseline.")
         elif labels:
-            body = [[(crf.model_name or crf.model), crf.variant] + [
+            body = [[crf.model, (crf.model_name or "-"), crf.variant] + [
                 _delta(crf.f1_per_label.get(label), sm.f1_per_label.get(label)) for label in labels
             ] for crf, sm in based]
-            lines.extend(_table(["Model", "Variant", *labels], body))
+            lines.extend(_table(["Job", "Model", "Variant", *labels], body))
         else:
             lines.append("No per-label F1 in the reports.")
     else:

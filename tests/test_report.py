@@ -223,7 +223,8 @@ def test_cli_report(tmp_path):
     assert Path(out / "report.md").read_text(encoding="utf-8").count("job-hf") >= 1
 
 
-CRF2_TAGS = {"family": "crfsuite", "head": "crf", "round": "2", "dataset_version": "v1", "model_name": "xlmr"}
+CRF2_TAGS = {"family": "hf", "head": "crf", "round": "2", "dataset_version": "v1", "model_name": "xlmr"}
+CRF_SUITE_TAGS = {"family": "crfsuite", "head": "crf", "round": "2", "dataset_version": "v1", "model_name": "crf"}
 
 
 def _section(text: str, title: str) -> list[str]:
@@ -254,6 +255,11 @@ def _tables(section: list[str]) -> list[list[list[str]]]:
     return tables
 
 
+def _head_section(tmp_path, rows) -> list[str]:
+    report.write_report(rows, tmp_path, round_tag="2")
+    return _section((tmp_path / "report.md").read_text(encoding="utf-8"), "## CRF head vs softmax")
+
+
 def test_baseline_round_is_kept():
     train = [
         Run("job-r1", {**HF_TAGS, "round": "1"}, train_metrics(0.8, f1_cyrl=0.8)),
@@ -266,34 +272,49 @@ def test_baseline_round_is_kept():
 
 def test_head_comparison_pairs_by_model_name_and_variant(tmp_path):
     bench = [
+        # Decoys whose job names sort before the real baseline. Each differs from the CRF row on one pairing condition.
+        Run("a-decoy-crfsuite-r1", {**CRF_SUITE_TAGS, "round": "1", "model_name": "xlmr"}, bench_metrics("fp32", 0.800, t4_p95=30.0)),
+        Run("a-decoy-int8-r1", HF_TAGS, bench_metrics("int8", 0.600, t4_p95=20.0)),
+        Run("a-decoy-other-r1", {**HF_TAGS, "model_name": "other"}, bench_metrics("fp32", 0.700, t4_p95=10.0)),
+        Run("a-decoy-softmax-r2", {**HF_TAGS, "round": "2"}, bench_metrics("fp32", 0.300, t4_p95=5.0)),
         Run("job-soft-r1", HF_TAGS, bench_metrics("fp32", 0.950, t4_p95=100.0)),
         Run("crf-a", CRF2_TAGS, bench_metrics("fp32", 0.956, t4_p95=104.0)),
         Run("crf-b", CRF2_TAGS, bench_metrics("fp32", 0.948, t4_p95=103.0)),
     ]
     rows = report.collect([], bench, round_tag="2", baseline_round="1")
-    report.write_report(rows, tmp_path, round_tag="2")
-    text = (tmp_path / "report.md").read_text(encoding="utf-8")
-    summary, per_label = _tables(_section(text, "## CRF head vs softmax"))
+    summary, per_label = _tables(_head_section(tmp_path, rows))
     assert summary[0] == [
-        "Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
+        "Job", "Model", "Variant", "Softmax Cyrillic F1", "CRF Cyrillic F1", "Delta", "Softmax p95 128 ms",
         "CRF p95 128 ms", "p95 change",
     ]
-    assert len(summary) == 3  # header plus one row per CRF run
-    assert ["xlmr", "fp32", "0.950", "0.956", "+0.006", "100.0", "104.0", "+4%"] in summary
-    assert ["xlmr", "fp32", "0.950", "0.948", "-0.002", "100.0", "103.0", "+3%"] in summary
-
-    assert per_label[0] == ["Model", "Variant", "PERSON"]
-    assert ["xlmr", "fp32", "+0.006"] in per_label
-    assert ["xlmr", "fp32", "-0.002"] in per_label
+    assert summary[1:] == [
+        ["crf-a", "xlmr", "fp32", "0.950", "0.956", "+0.006", "100.0", "104.0", "+4%"],
+        ["crf-b", "xlmr", "fp32", "0.950", "0.948", "-0.002", "100.0", "103.0", "+3%"],
+    ]
+    assert per_label[0] == ["Job", "Model", "Variant", "PERSON"]
+    assert per_label[1:] == [
+        ["crf-a", "xlmr", "fp32", "+0.006"],
+        ["crf-b", "xlmr", "fp32", "-0.002"],
+    ]
 
 
 def test_head_comparison_without_baseline_shows_dash(tmp_path):
     bench = [Run("crf-solo", CRF2_TAGS, bench_metrics("fp32", 0.900, t4_p95=50.0))]
     rows = report.collect([], bench, round_tag="2")
-    report.write_report(rows, tmp_path, round_tag="2")
-    section = _section((tmp_path / "report.md").read_text(encoding="utf-8"), "## CRF head vs softmax")
+    summary = _tables(_head_section(tmp_path, rows))[0]
+    assert summary[1:] == [["crf-solo", "xlmr", "fp32", "-", "0.900", "-", "-", "50.0", "-"]]
+
+
+def test_crfsuite_run_is_not_a_crf_head_row(tmp_path):
+    bench = [
+        Run("crf-a", CRF2_TAGS, bench_metrics("fp32", 0.956, t4_p95=104.0)),
+        Run("crf-suite-r2", CRF_SUITE_TAGS, bench_metrics("fp32", 0.990, t4_p95=5.0)),
+    ]
+    rows = report.collect([], bench, round_tag="2")
+    section = _head_section(tmp_path, rows)
     summary = _tables(section)[0]
-    assert summary[1:] == [["xlmr", "fp32", "-", "0.900", "-", "-", "50.0", "-"]]
+    assert summary[1:] == [["crf-a", "xlmr", "fp32", "-", "0.956", "-", "-", "104.0", "-"]]
+    assert not any("crf-suite" in line or "0.990" in line for line in section)
 
 
 def test_head_comparison_says_so_without_crf_rows(tmp_path):
