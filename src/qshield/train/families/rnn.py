@@ -272,6 +272,7 @@ def train(cfg: ExperimentConfig, data_root: Path, model_dir: Path, ckpt_dir: Pat
 
     torch.manual_seed(cfg.seed)
     device = _device()
+    logger.info("device %s", device)
     train_ex = load_split(data_root, TRAIN_SPLIT)
     dev_ex = load_split(data_root, DEV_SPLIT)
     vocab = build_vocab([ex.tokens for ex in train_ex], min_freq=int(hp["min_freq"]))

@@ -239,7 +239,7 @@ The others: `{encoder: bigru, char_encoder: lstm, hidden: 200}` and `{encoder: i
 Paid jobs: **ask the user before submitting.** Region: GPU images in ap-northeast-2, benchmarks in eu-central-1, as for round 2.
 
 - [ ] Build images with `codebuild.build_remote("cpu", tag, settings)` and `build_remote("gpu", tag, seoul)`.
-- [ ] Smoke job first: one `bilstm-cnn-crf` with `epochs=1`; check the log for time per epoch and that export succeeds. If an epoch exceeds 1 hour, report before continuing.
+- [ ] Smoke job first: one `bilstm-cnn-crf` with `epochs=1`; check the log for time per epoch and that export succeeds. If an epoch exceeds 20 minutes, or the log does not say `device cuda`, report before continuing.
 - [ ] Submit the three jobs, one instance type each; record rows in `data/sweeps/rnn-seoul.json`.
 - [ ] Copy `data/report-round1/` aside (the watcher writes there). Check no `watch_bench.py` process is running, then start one on the sweep file.
 - [ ] Group the models under `models/round1/<model>/{torch,fp32,int8}/`.

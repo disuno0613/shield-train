@@ -48,6 +48,13 @@ def test_train_then_load_predicts_one_tag_per_token(tiny_dataset, tmp_path, enco
     assert {t for r in out for t in r} <= set(BIO_TAGS)
 
 
+def test_train_logs_the_device(tiny_dataset, tmp_path, caplog):
+    cfg = _cfg()
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        rnn.train(cfg, tiny_dataset, tmp_path / "model", tmp_path / "ckpt")
+    assert "device cpu" in caplog.text or "device cuda" in caplog.text
+
+
 def test_softmax_head_is_rejected(tiny_dataset, tmp_path):
     cfg = dataclasses.replace(_cfg(), head="softmax")
     with pytest.raises(ValueError, match="crf"):
