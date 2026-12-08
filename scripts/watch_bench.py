@@ -1,8 +1,9 @@
 """Benchmark each training job of a sweep as soon as it completes, then rank the models.
 
-    python scripts/watch_bench.py data/sweeps/<timestamp>.json [cpu-image-tag]
+    python scripts/watch_bench.py data/sweeps/<timestamp>.json [cpu-image-tag] [round]
 
-Without a tag, each benchmark uses the tag of its training job's image.
+Without a tag (or with an empty one), each benchmark uses the tag of its training job's image.
+The round defaults to 1; round 2 also keeps the round-1 softmax runs as the baseline.
 
 A bench report already in s3://<bucket>/benchmarks/ means the job is done, so the script can be stopped and rerun.
 A sweep row may name another "region" and its "bucket"; that job's output is copied here before the benchmark.
@@ -23,8 +24,11 @@ from qshield.train.launch import bench_spec
 
 MAX_BENCH = 2  # processing quota of ml.c7i.2xlarge
 POLL_S = 120
-OUT = Path("data") / "report-round1"
 ENDED = ("Completed", "Failed", "Stopped")
+
+
+def out_dir(round_no: int) -> Path:
+    return Path("data") / f"report-round{round_no}"
 
 
 def mirror(source, source_bucket: str, target, bucket: str, job: str) -> None:
@@ -36,28 +40,32 @@ def mirror(source, source_bucket: str, target, bucket: str, job: str) -> None:
             target.copy(copy_source, bucket, item["Key"], SourceClient=source)
 
 
-def leaderboard(s3, bucket: str) -> None:
-    reports = OUT / "benchmarks"
+def leaderboard(s3, bucket: str, round_no: int) -> None:
+    out = out_dir(round_no)
+    reports = out / "benchmarks"
     reports.mkdir(parents=True, exist_ok=True)
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="benchmarks/"):
         for item in page.get("Contents", []):
             if item["Key"].endswith(".json"):
                 s3.download_file(bucket, item["Key"], str(reports / Path(item["Key"]).name))
-    rows = report.collect([], report.load_bench_runs([reports]), round_tag="1")
-    report.write_report(rows, OUT, round_tag="1")
+    tag = str(round_no)
+    rows = report.collect([], report.load_bench_runs([reports]), round_tag=tag, baseline_round="1" if round_no > 1 else None)
+    report.write_report(rows, out, round_tag=tag)
     print(f"{'#':>2} {'model':45} {'variant':7} {'f1_cyrl':>7} {'pipe_f1':>7} {'p95 ms':>7}")
     for i, r in enumerate(sorted(rows, key=lambda r: -(r.f1_cyrl or 0)), 1):
         latency = f"{r.latency_ms:.1f}" if r.latency_ms is not None else "-"
         print(f"{i:>2} {r.model:45} {r.variant:7} {r.f1_cyrl or 0:7.3f} {r.pipe_f1_realistic or 0:7.3f} {latency:>7}")
 
 
-def main(sweep_file: str, bench_tag: str | None = None) -> None:
+def main(sweep_file: str, bench_tag: str | None = None, round_arg: str = "1") -> None:
+    round_no = int(round_arg)
+    out = out_dir(round_no)
     settings = AwsSettings.load()
     session = settings.session()
     sm = session.client("sagemaker", region_name=settings.region)
     s3 = session.client("s3", region_name=settings.region)
-    state_file = OUT / "bench-jobs.json"
-    OUT.mkdir(parents=True, exist_ok=True)
+    state_file = out / "bench-jobs.json"
+    out.mkdir(parents=True, exist_ok=True)
     benches: dict[str, str] = json.loads(state_file.read_text()) if state_file.is_file() else {}
     finished: set[str] = set()
     for job, name in list(benches.items()):  # a rerun retries benchmarks that failed
@@ -109,13 +117,13 @@ def main(sweep_file: str, bench_tag: str | None = None) -> None:
                 running += 1
                 print(f"bench {benches[job]} started for {job}")
         if new_report:
-            leaderboard(s3, settings.bucket)
+            leaderboard(s3, settings.bucket, round_no)
         sys.stdout.flush()
         if len(jobs) == len(rows) and finished.issuperset(jobs):
             break
         time.sleep(POLL_S)
-    print(f"all jobs handled; full report in {OUT / 'report.md'}")
+    print(f"all jobs handled; full report in {out / 'report.md'}")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:4])
