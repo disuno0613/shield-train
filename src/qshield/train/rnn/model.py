@@ -75,8 +75,12 @@ class CharBiLSTM(nn.Module):
         """``char_ids [N,C]`` to ``[N, 2 * char_hidden]``. A word with no real characters is read as one padding step."""
         lengths = (char_ids != PAD).sum(dim=1).clamp_min(1).cpu()
         packed = pack_padded_sequence(self.embed(char_ids), lengths, batch_first=True, enforce_sorted=False)
-        _, (h_n, _) = self.rnn(packed)  # h_n [2, N, char_hidden]
-        return torch.cat([h_n[0], h_n[1]], dim=1)
+        out, _ = self.rnn(packed)
+        o, _ = pad_packed_sequence(out, batch_first=True, total_length=char_ids.shape[1])  # [N, C, 2 * char_hidden]
+        n = self.out_dim // 2
+        # Forward state is the output at each word's last real character; backward state is the output at position 0.
+        last = o[torch.arange(char_ids.shape[0], device=o.device), lengths.to(o.device) - 1, :n]
+        return torch.cat([last, o[:, 0, n:]], dim=1)
 
 
 class RnnTagger(nn.Module):

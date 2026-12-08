@@ -45,6 +45,54 @@ def test_single_character_words_are_accepted(encoder, char_encoder):
     assert model(word_ids, char_ids, lengths).shape == (1, 2, len(BIO_TAGS))
 
 
+@pytest.mark.parametrize("encoder,char_encoder", CASES)
+def test_onnx_export_matches_torch_on_new_shapes(encoder, char_encoder, tmp_path):
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    torch.manual_seed(0)
+    v = build_vocab(SENTS, min_freq=1)
+    model = RnnTagger(Arch(encoder, char_encoder), len(v.words) + 2, len(v.chars) + 2, len(BIO_TAGS)).eval()
+    traced = [torch.from_numpy(a) for a in v.encode(SENTS)]
+    path = tmp_path / "tagger.onnx"
+    torch.onnx.export(
+        model,
+        tuple(traced),
+        str(path),
+        input_names=["word_ids", "char_ids", "lengths"],
+        output_names=["emissions"],
+        dynamic_axes={
+            "word_ids": {0: "batch", 1: "seq"},
+            "char_ids": {0: "batch", 1: "seq", 2: "chars"},
+            "lengths": {0: "batch"},
+            "emissions": {0: "batch", 1: "seq"},
+        },
+        opset_version=17,
+        dynamo=False,
+    )
+    onnx.checker.check_model(str(path))
+
+    # A batch with other batch, sentence and character sizes than the traced one.
+    other = [["x", "yy", "zzz", "w"], ["Иван"], ["qq"] * 5, ["a", "bb", "ccc", "dddd", "eeeee", "f"]]
+    feeds = {name: arr for name, arr in zip(("word_ids", "char_ids", "lengths"), v.encode(other))}
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    (onnx_out,) = session.run(None, feeds)
+    torch_out = model(*(torch.from_numpy(a) for a in v.encode(other))).detach().numpy()
+    assert onnx_out.shape == torch_out.shape
+    for b, sent in enumerate(other):
+        n = len(sent)
+        assert abs(onnx_out[b, :n] - torch_out[b, :n]).max() <= 1e-5
+
+
+@pytest.mark.parametrize("encoder,char_encoder", CASES)
+def test_zero_width_chars_are_accepted(encoder, char_encoder):
+    torch.manual_seed(0)
+    model = RnnTagger(Arch(encoder, char_encoder), 10, 10, len(BIO_TAGS)).eval()
+    word_ids = torch.tensor([[2, 3, 0], [4, 0, 0]])
+    char_ids = torch.zeros(2, 3, 0, dtype=torch.long)
+    lengths = torch.tensor([2, 1])
+    assert model(word_ids, char_ids, lengths).shape == (2, 3, len(BIO_TAGS))
+
+
 def test_unknown_encoder_is_rejected():
     with pytest.raises(ValueError):
         Arch("transformer", "cnn")
