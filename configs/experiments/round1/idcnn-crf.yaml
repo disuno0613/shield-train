@@ -1,0 +1,12 @@
+# Round 1 ID-CNN word encoder with a character CNN, CRF head (partial-label loss).
+name: idcnn-crf
+family: rnn
+dataset_version: v1
+head: crf
+round: 1
+seed: 13
+model: {name: idcnn-crf, encoder: idcnn, char_encoder: cnn}
+train: {}
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
+  spot: false

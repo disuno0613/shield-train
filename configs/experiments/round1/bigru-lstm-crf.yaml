@@ -1,0 +1,12 @@
+# Round 1 word BiGRU with a character LSTM, CRF head (partial-label loss).
+name: bigru-lstm-crf
+family: rnn
+dataset_version: v1
+head: crf
+round: 1
+seed: 13
+model: {name: bigru-lstm-crf, encoder: bigru, char_encoder: lstm, hidden: 200}
+train: {}
+job:
+  instance_types: [ml.g6.xlarge, ml.g5.xlarge, ml.g6e.xlarge, ml.g6.2xlarge, ml.g5.2xlarge, ml.g6e.2xlarge]
+  spot: false
